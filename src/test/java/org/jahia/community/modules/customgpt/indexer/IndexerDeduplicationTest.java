@@ -172,6 +172,17 @@ public class IndexerDeduplicationTest {
     }
 
     @Test
+    public void addNodeToDelete_recordsTheNodeEachPageBelongsTo() {
+        indexer.addNodeToDelete("42", "/sites/acme/home");
+        indexer.addNodeToDelete("43", null, "/sites/acme/home/news");
+
+        assertThat(indexer.getCustomGptPageToRemove()).containsExactly("42", "43");
+        assertThat(indexer.getCustomGptPageOwner("42")).isEqualTo("/sites/acme/home");
+        assertThat(indexer.getCustomGptPageOwner("43")).isEqualTo("/sites/acme/home/news");
+        assertThat(indexer.getNodePathsToRemove()).containsExactly("/sites/acme/home");
+    }
+
+    @Test
     public void addNodeToDelete_nullPageId_onlyPathTracked() {
         indexer.addNodeToDelete(null, "/sites/acme/home");
 

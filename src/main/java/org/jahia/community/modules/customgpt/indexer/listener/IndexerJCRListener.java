@@ -286,7 +286,7 @@ public class IndexerJCRListener extends DefaultEventListener {
                     final JCRNodeWrapper mappingNode = editSession.getNode(mappingPath);
                     if (mappingNode.hasProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID)) {
                         final String pageId = mappingNode.getProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID).getString();
-                        processEvent(new CustomEvent(Event.NODE_REMOVED, null, null, pageId), null, operations);
+                        processEvent(new CustomEvent(Event.NODE_REMOVED, null, nodePath, pageId), null, operations);
                     }
                     mappingNode.remove();
                     editSession.save();

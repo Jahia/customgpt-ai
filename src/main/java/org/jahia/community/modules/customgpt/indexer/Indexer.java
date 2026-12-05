@@ -35,7 +35,8 @@ public class Indexer {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Indexer.class);
     private final Map<String, String> nodePathsToMove = new LinkedHashMap<>();
-    private final Set<String> customGptPageToRemove = new LinkedHashSet<>();
+    /** CustomGPT page ids to remove, each with the path of the node it was recorded on (may be null). */
+    private final Map<String, String> customGptPageToRemove = new LinkedHashMap<>();
     private final Set<String> nodePathsToAddOrReIndex = new LinkedHashSet<>();
     private final TreeSet<String> nodePathsToRemove = new TreeSet<>();
     private Config customGptConfig;
@@ -103,8 +104,17 @@ public class Indexer {
      * replaced by {@code path} to avoid redundant per-child operations.
      */
     public void addNodeToDelete(String customGptPageId, String path) {
+        addNodeToDelete(customGptPageId, path, path);
+    }
+
+    /**
+     * Queues a node for deletion, together with the CustomGPT page recorded on {@code ownerPath}.
+     *
+     * @see #addNodeToDelete(String, String)
+     */
+    public void addNodeToDelete(String customGptPageId, String path, String ownerPath) {
         if (customGptPageId != null) {
-            customGptPageToRemove.add(customGptPageId);
+            customGptPageToRemove.put(customGptPageId, ownerPath);
         }
         if (StringUtils.isBlank(path)) {
             return;
@@ -215,7 +225,12 @@ public class Indexer {
     }
 
     public Set<String> getCustomGptPageToRemove() {
-        return Collections.unmodifiableSet(customGptPageToRemove);
+        return Collections.unmodifiableSet(customGptPageToRemove.keySet());
+    }
+
+    /** The path of the node a queued CustomGPT page was recorded on, or null when unknown. */
+    public String getCustomGptPageOwner(String customGptPageId) {
+        return customGptPageToRemove.get(customGptPageId);
     }
 
     public Map<String, String> getNodePathsToMove() {

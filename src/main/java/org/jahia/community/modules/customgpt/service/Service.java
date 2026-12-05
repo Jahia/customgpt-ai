@@ -603,7 +603,8 @@ public class Service implements EventHandler {
     private Indexer handleNodeRemove(Indexer customGptIndexer, IndexOperations.CustomGptIndexOperation op) {
         customGptIndexer = initIndexer(customGptIndexer);
         // we don't care of node remove under non indexed sites, since it's used by the RemoveSiteJob.
-        customGptIndexer.addNodeToDelete(op.getCustomGptPageId(), op.getNodePath());
+        customGptIndexer.addNodeToDelete(op.getCustomGptPageId(), op.getNodePath(),
+                op.getNodePath() != null ? op.getNodePath() : op.getSourcePath());
         return customGptIndexer;
     }
 
