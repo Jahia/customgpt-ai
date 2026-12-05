@@ -32,11 +32,12 @@ describe('CustomGPT.ai Indexing', function () {
     const getNodeStatus: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getNodeStatus.graphql');
 
     const siteKey = () => Cypress.env('JAHIA_SITE_KEY') as string;
-    const apiBaseUrl = () => Cypress.env('CUSTOMGPT_API_BASE_URL') as string;
+    // The CustomGPT service the module writes to, as the Cypress container reaches it (see cypress.config.ts).
+    const apiUrl = () => Cypress.env('CUSTOMGPT_API_URL') as string;
     const metadataFor = (pageId: string) =>
         cy.request({
             method: 'GET',
-            url: `${apiBaseUrl()}/projects/${Cypress.env('CUSTOMGPT_PROJECT_ID')}/pages/${pageId}/metadata`,
+            url: `${apiUrl()}/projects/${Cypress.env('CUSTOMGPT_PROJECT_ID')}/pages/${pageId}/metadata`,
             headers: {Authorization: `Bearer ${Cypress.env('CUSTOMGPT_TOKEN')}`},
             failOnStatusCode: false
         });
@@ -45,10 +46,6 @@ describe('CustomGPT.ai Indexing', function () {
     const testPagePath = () => `/sites/${siteKey()}/home/${testPageName}`;
 
     before(function () {
-        if (!Cypress.env('CUSTOMGPT_PROJECT_ID') || !Cypress.env('CUSTOMGPT_TOKEN')) {
-            this.skip();
-        }
-
         cy.login();
 
         // ── Pre-indexing cleanup ───────────────────────────────────────────────

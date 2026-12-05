@@ -1,4 +1,8 @@
+import {DocumentNode} from 'graphql';
 import {createUser, deleteUser, executeGroovy, grantRoles} from '@jahia/cypress';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const getSettings: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getSettings.graphql');
 
 /**
  * Provisions the dedicated read-only account the module renders pages as, and mints its API token.
@@ -57,20 +61,42 @@ export const configureIndexer = (
     overrides: Record<string, unknown> = {}
 ): void => {
     provisionIndexer(siteKey);
-    cy.apollo({
-        mutation: saveSettings,
-        variables: {
-            contentIndexedMainResourceTypes: 'jnt:page,jmix:mainResource',
-            projectId: Cypress.env('CUSTOMGPT_PROJECT_ID'),
-            token: Cypress.env('CUSTOMGPT_TOKEN'),
-            jahiaApiToken: INDEXER_TOKEN,
-            dryRun: false,
-            operationsBatchSize: 500,
-            // Hermetic: never inherit an override an earlier spec left behind.
-            serverName: '',
-            siteServerNames: '',
-            userAgent: '',
-            ...overrides
-        }
-    });
+    const variables: Record<string, unknown> = {
+        contentIndexedMainResourceTypes: 'jnt:page,jmix:mainResource',
+        projectId: Cypress.env('CUSTOMGPT_PROJECT_ID'),
+        token: Cypress.env('CUSTOMGPT_TOKEN'),
+        jahiaApiToken: INDEXER_TOKEN,
+        // The CustomGPT service of this run: the harness mock, or the hosted API (see cypress.config.ts).
+        apiBaseUrl: Cypress.env('CUSTOMGPT_API_BASE_URL'),
+        dryRun: false,
+        operationsBatchSize: 500,
+        // Hermetic: never inherit an override an earlier spec left behind.
+        serverName: '',
+        siteServerNames: '',
+        userAgent: '',
+        ...overrides
+    };
+    cy.apollo({mutation: saveSettings, variables});
+    awaitSettings(variables);
+};
+
+/**
+ * Waits until the running configuration carries the project, the API base URL and the dry-run flag just saved.
+ *
+ * The save returns before ConfigurationAdmin delivers the new properties, on its own thread. An index started
+ * in that window reads the previous configuration, which may name another CustomGPT service.
+ */
+export const awaitSettings = (variables: Record<string, unknown>): void => {
+    cy.waitUntil(
+        () =>
+            cy.apollo({query: getSettings}).then(result => {
+                const settings = result.data?.admin?.customGpt?.settings;
+                return (
+                    settings?.projectId === variables.projectId &&
+                    settings?.apiBaseUrl === variables.apiBaseUrl &&
+                    settings?.dryRun === variables.dryRun
+                );
+            }),
+        {timeout: 30000, interval: 1000, errorMsg: 'The CustomGPT settings were not applied'}
+    );
 };
