@@ -1,6 +1,6 @@
 import {DocumentNode} from 'graphql';
 import {createSite, createUser, deleteSite, deleteUser, grantRoles} from '@jahia/cypress';
-import {configureIndexer, INDEXER_USER} from '../utils/indexer';
+import {awaitNoPendingSiteIndexation, configureIndexer, INDEXER_USER} from '../utils/indexer';
 import {
     findPage,
     MockProjectState,
@@ -34,6 +34,8 @@ describe('CustomGPT.ai — recorded page ids and the site they belong to', funct
     const createPage: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/createPage.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const deletePage: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/deletePage.graphql');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const markForDeletion: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/markForDeletion.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const publishNode: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/publishNode.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -149,6 +151,10 @@ describe('CustomGPT.ai — recorded page ids and the site they belong to', funct
 
         cy.login();
         asRoot();
+        // In a dry run until no site indexation requested earlier is left: the tests below count the calls
+        // made for each page, and a site-wide run would replace every page of site A between them.
+        cy.apollo({mutation: saveSettings, variables: {dryRun: true, scheduleJobASAP: false}});
+        awaitNoPendingSiteIndexation();
 
         deleteSite(SITE_B);
         createSite(SITE_B, {templateSet: 'dx-base-demo-templates', serverName: 'cgpt-second-site.localhost', locale: 'en', languages: 'en'});
@@ -236,7 +242,7 @@ describe('CustomGPT.ai — recorded page ids and the site they belong to', funct
         pageIdOf(pathInB(B_PAGE)).should('eq', recorded.pageA);
 
         readMockProject().its('lastSeq').then(since => {
-            cy.apollo({mutation: deletePage, variables: {path: pathInB(B_PAGE)}});
+            cy.apollo({mutation: markForDeletion, variables: {pathOrId: pathInB(B_PAGE)}});
             publish(pathInB(B_PAGE));
 
             cy.waitUntil(

@@ -1,0 +1,7 @@
+mutation markForDeletion($pathOrId: String!) {
+    jcr(workspace: EDIT) {
+        mutateNode(pathOrId: $pathOrId) {
+            markForDeletion
+        }
+    }
+}

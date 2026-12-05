@@ -253,6 +253,12 @@ const handle = async (req, res) => {
 };
 
 const listener = (req, res) => {
+    // One line per request on stdout, for `docker logs customgpt-mock`. Health checks are left out.
+    res.on('finish', () => {
+        if (!req.url.startsWith('/__admin/health')) {
+            console.log(`${new Date().toISOString()} ${req.method} ${req.url} ${res.statusCode}`);
+        }
+    });
     handle(req, res).catch(error => {
         console.error(`${req.method} ${req.url} failed:`, error.message);
         if (!res.headersSent) {

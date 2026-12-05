@@ -25,7 +25,7 @@ describe('CustomGPT.ai new page indexing', function () {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const createPage: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/createPage.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const deletePage: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/deletePage.graphql');
+    const markForDeletion: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/markForDeletion.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const listSites: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/listSites.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -167,7 +167,8 @@ describe('CustomGPT.ai new page indexing', function () {
                 .its('data.jcr.nodeByPath.property.value')
                 .as('customGptPageId');
 
-            cy.apollo({mutation: deletePage, variables: {path: testPagePath()}});
+            // Marked for deletion, then published: the publication removes the page from the live workspace.
+            cy.apollo({mutation: markForDeletion, variables: {pathOrId: testPagePath()}});
 
             cy.apollo({
                 mutation: publishNode,
