@@ -3,6 +3,7 @@ package org.jahia.community.modules.customgpt.indexer.listener;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import javax.jcr.ItemNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.observation.Event;
 import javax.jcr.observation.EventIterator;
@@ -18,14 +19,18 @@ import org.slf4j.LoggerFactory;
 
 /**
  * JCR observation listener registered on the live workspace.
- * Listens to node add/remove and property change events; a {@code j:lastPublished} property change
- * is the trigger for an index operation, while a NODE_REMOVED event (or trash move) triggers a delete.
+ * Listens to node add/remove/move and property change events; a {@code j:lastPublished} property change
+ * is the trigger for an index operation, while a move to the trash (or a NODE_REMOVED event of a node that is
+ * gone from live) triggers a delete.
  * Nodes carrying {@code jmix:skipCustomGptIndexation} are excluded.
  */
 public class IndexerJCRListener extends DefaultEventListener {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(IndexerJCRListener.class);
     private static final int PROPERTY_EVENTS = Event.PROPERTY_CHANGED + Event.PROPERTY_ADDED + Event.PROPERTY_REMOVED;
+    private static final String TRASH_PREFIX = "/trash-";
+    private static final String SRC_ABS_PATH = "srcAbsPath";
+    private static final String DEST_ABS_PATH = "destAbsPath";
     private final Config customGptConfig;
     private final Service service;
     /**
@@ -77,7 +82,7 @@ public class IndexerJCRListener extends DefaultEventListener {
 
     @Override
     public int getEventTypes() {
-        return Event.NODE_ADDED + Event.NODE_REMOVED + PROPERTY_EVENTS;
+        return Event.NODE_ADDED + Event.NODE_REMOVED + Event.NODE_MOVED + PROPERTY_EVENTS;
     }
 
     /**
@@ -130,13 +135,33 @@ public class IndexerJCRListener extends DefaultEventListener {
         final String path = event.getPath();
         final String nodePath = computeNodePath(path, event.getType());
 
-        if (isSkipIndexMixinChange(event)) {
+        if (event.getType() == Event.NODE_MOVED) {
+            handleMoveEvent(event, customGptIndexOperations);
+        } else if (path.startsWith(TRASH_PREFIX)) {
+            // The node added under the trash and the later purge of the trash carry no original path: the
+            // NODE_MOVED event of the same deletion is the one that queues the removal.
+            LOGGER.debug("Ignoring event {} under the trash", path);
+        } else if (isSkipIndexMixinChange(event)) {
             handleSkipIndexMixinEvent(event, nodePath, customGptIndexOperations);
-        } else if (event.getPath().startsWith("/trash-")) {
-            handleTrashEvent(event, nodePath, customGptIndexOperations);
         } else {
             handleRegularEvent(event, nodePath, customGptIndexOperations);
         }
+    }
+
+    /**
+     * A live deletion moves the node to {@code /trash-<uuid>/}. Only the NODE_MOVED event of that move carries the
+     * path the node had in its site ({@code srcAbsPath}), which is the key of its recorded CustomGPT page. A move
+     * that stays inside the sites is already handled through its NODE_REMOVED and NODE_ADDED events.
+     */
+    private void handleMoveEvent(EventWrapper event, IndexOperations customGptIndexOperations) throws RepositoryException {
+        final Map<?, ?> info = event.getInfo();
+        final Object destination = info.get(DEST_ABS_PATH);
+        final String destinationPath = destination != null ? destination.toString() : event.getPath();
+        if (destinationPath == null || !destinationPath.startsWith(TRASH_PREFIX)) {
+            return;
+        }
+        final Object source = info.get(SRC_ABS_PATH);
+        handleTrashEvent(event.getIdentifier(), source != null ? source.toString() : null, customGptIndexOperations);
     }
 
     private static String computeNodePath(String path, int type) {
@@ -175,22 +200,19 @@ public class IndexerJCRListener extends DefaultEventListener {
         }
     }
 
-    private void handleTrashEvent(EventWrapper event, String nodePath, IndexOperations customGptIndexOperations) throws RepositoryException {
-        final String identifier = event.getIdentifier();
-        // srcAbsPath is the original site path before the node was moved to trash
-        final String originalPath = (String) event.getInfo().get("srcAbsPath");
+    private void handleTrashEvent(String identifier, String originalPath, IndexOperations customGptIndexOperations) {
+        if (originalPath == null) {
+            LOGGER.warn("Cannot determine original path for deleted node {}, skipping CustomGPT cleanup", identifier);
+            return;
+        }
         try {
             JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(null, Constants.LIVE_WORKSPACE, null, session -> {
                 try {
                     final JCRNodeWrapper nodeWrapper = session.getNodeByIdentifier(identifier);
                     if (isMainResourceType(nodeWrapper)) {
-                        if (originalPath != null) {
-                            findAndQueueMappingRemoval(originalPath, customGptIndexOperations);
-                        } else {
-                            LOGGER.warn("Cannot determine original path for deleted node {}, skipping CustomGPT cleanup", identifier);
-                        }
+                        findAndQueueMappingRemoval(originalPath, customGptIndexOperations);
                     } else if (isSubNodeType(nodeWrapper)) {
-                        processEvent(new CustomEvent(Event.NODE_REMOVED, identifier, nodePath), nodePath, customGptIndexOperations);
+                        processEvent(new CustomEvent(Event.NODE_REMOVED, identifier, originalPath), originalPath, customGptIndexOperations);
                     }
                 } catch (RepositoryException | NotConfiguredException e) {
                     LOGGER.warn("Error processing trash JCR event for node {}", identifier, e);
@@ -206,7 +228,13 @@ public class IndexerJCRListener extends DefaultEventListener {
         try {
             JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(null, Constants.LIVE_WORKSPACE, null, session -> {
                 try {
-                    final JCRNodeWrapper nodeWrapper = session.getNodeByIdentifier(event.getIdentifier());
+                    final JCRNodeWrapper nodeWrapper;
+                    try {
+                        nodeWrapper = session.getNodeByIdentifier(event.getIdentifier());
+                    } catch (ItemNotFoundException e) {
+                        handleVanishedNode(event, nodePath, customGptIndexOperations);
+                        return null;
+                    }
                     final Set<String> mainResourceTypes = customGptConfig.getContentIndexedMainResources();
                     if (isNodeOfAnyType(nodeWrapper, mainResourceTypes)) {
                         processEvent(event, nodePath, customGptIndexOperations);
@@ -220,6 +248,20 @@ public class IndexerJCRListener extends DefaultEventListener {
             });
         } catch (RepositoryException e) {
             LOGGER.error("Error executing session in customGpt listener", e);
+        }
+    }
+
+    /**
+     * A node removed from live without going through the trash can no longer be read: its recorded CustomGPT page
+     * is looked up from the path it was removed from. The mapping is removed once queued, so a later event of the
+     * same deletion queues nothing more.
+     */
+    private void handleVanishedNode(EventWrapper event, String nodePath, IndexOperations customGptIndexOperations)
+            throws RepositoryException {
+        if (event.getType() == Event.NODE_REMOVED) {
+            findAndQueueMappingRemoval(nodePath, customGptIndexOperations);
+        } else {
+            LOGGER.debug("Node {} is no longer in live, ignoring event on {}", event.getIdentifier(), nodePath);
         }
     }
 
