@@ -167,6 +167,8 @@ public class Service implements EventHandler {
     private JournalEventReader journalEventReader;
     private SchedulerService schedulerService;
     private ServiceRegistration<EventHandler> eventHandlerServiceRegistration;
+    /** Guards {@link #eventHandlerServiceRegistration}; kept apart from {@code this} so stop() never waits on init(). */
+    private final Object eventHandlerLock = new Object();
     private SettingsBean settingsBean;
     private String journalEventReaderKey;
     private volatile boolean initialized;
@@ -210,10 +212,24 @@ public class Service implements EventHandler {
     @SuppressWarnings("java:S3077")
     private volatile ExecutorService executorNThreads = Executors.newFixedThreadPool(N_THREADS);
     
+    /**
+     * Activates this component instance.
+     *
+     * <p>Declarative Services never calls {@link #deactivate()} on an instance whose activate method throws, and
+     * it creates a fresh instance on the next lookup of the service. The event handler and the JCR listener are
+     * registered by this class itself, so they would stay registered on the discarded instance, next to the ones
+     * of its successor. {@link #start()} therefore keeps a configuration problem inside this instance, and any
+     * other failure is rolled back here before it reaches the framework.
+     */
     @Activate
     public void activate(BundleContext bundleContext) {
         this.bundleContext = bundleContext;
-        start();
+        try {
+            start();
+        } catch (RuntimeException | Error e) {
+            stop();
+            throw e;
+        }
     }
     
     @Deactivate
@@ -788,13 +804,15 @@ public class Service implements EventHandler {
 
     private synchronized void unregisterJcrListeners() {
         if (jcrListenerLive != null) {
+            // Closed first: a listener that Jahia fails to detach still ignores every event it receives.
+            jcrListenerLive.close();
             try {
                 handleJCREventListener(jcrListenerLive, false);
             } catch (RuntimeException | LinkageError e) {
                 LOGGER.error("The CustomGPT JCR listener could NOT be detached from Jahia's JVM-wide observation"
-                        + " registry. It will keep receiving publication events from a classloader that is being"
-                        + " invalidated, and can abort unrelated publications with NoClassDefFoundError. This node"
-                        + " must be restarted before customgpt-ai is refreshed or updated again.", e);
+                        + " registry. It is closed and ignores the events it still receives, but it stays in that"
+                        + " registry until the node restarts. Restart this node before customgpt-ai is refreshed or"
+                        + " updated again.", e);
                 throw e;
             }
             LOGGER.info("Unregistered JCR listener for live workspace");
@@ -816,6 +834,9 @@ public class Service implements EventHandler {
         if (!initialized) {
             LOGGER.info("Starting service...");
             if (settingsBean.isProcessingServer()) {
+                // Built first: it rejects an invalid rate limit, and nothing else is built yet when it does.
+                final RateLimitInterceptor rateLimitInterceptor =
+                        new RateLimitInterceptor(customGptConfig.getRateLimitRequestsPerSecond());
                 jahiaClient = new OkHttpClient.Builder()
                         // Do not follow redirects: the render request carries the Jahia API token, and a redirect to
                         // another host could forward the Authorization header to an attacker-controlled endpoint.
@@ -843,18 +864,12 @@ public class Service implements EventHandler {
                                     .addHeader(HEADER_AUTHORIZATION, BEARER_PREFIX + customGptConfig.getCustomGptToken())
                                     .build();
                         })
-                        .addInterceptor(new RateLimitInterceptor(customGptConfig.getRateLimitRequestsPerSecond()))
+                        .addInterceptor(rateLimitInterceptor)
                         .build();
 
-                // Register the JCR listener LAST, once everything that can throw has succeeded.
-                //
-                // Registering it first would be a stranding hazard: the listener goes into a JVM-wide static list
-                // in JCRObservationManager, but if anything after that throws - RateLimitInterceptor rejects a
-                // rateLimit.requestsPerSecond of 0, which a stale .cfg can easily supply - the exception escapes
-                // activate(), and per OSGi Compendium 112.5.8 a component whose activate() throws is never
-                // deactivated. stop() would then never run, and every safeguard in it is moot: the listener stays
-                // registered against a dead classloader for the life of the JVM. That is JAHIACOM-1675 through a
-                // door none of the shutdown hardening can close.
+                // Register the JCR listener LAST, once everything that can throw has succeeded. The listener goes
+                // into a JVM-wide static list in JCRObservationManager, and only stop() takes it out again; see
+                // activate() for why a failed start must not leave one behind.
                 registerJcrListeners();
             }
 
@@ -879,9 +894,23 @@ public class Service implements EventHandler {
         }
     }
     
+    /**
+     * Registers the event handler, then starts the service. A start that fails on the current configuration
+     * leaves the instance registered and not initialised: the next configuration event starts it again.
+     */
     public void start() {
         registerEventHandler();
-        init();
+        try {
+            init();
+        } catch (RuntimeException e) {
+            LOGGER.error("The CustomGPT service could not start with the current configuration. It starts again"
+                    + " on the next configuration update.", e);
+        }
+    }
+
+    /** Whether {@link #stop()} has run. A stopped instance ignores every event it still receives. */
+    public boolean isStopped() {
+        return disposed;
     }
     
     /**
@@ -1076,7 +1105,20 @@ public class Service implements EventHandler {
         }
     }
     
+    /**
+     * Registers this instance as the handler of {@link CustomGptConstants#EVENT_TOPIC}. Idempotent: an instance
+     * holds at most one registration, and a stopped instance takes none.
+     */
     private void registerEventHandler() {
+        synchronized (eventHandlerLock) {
+            if (disposed || eventHandlerServiceRegistration != null) {
+                return;
+            }
+            doRegisterEventHandler();
+        }
+    }
+
+    private void doRegisterEventHandler() {
         final Map<String, Object> props = new HashMap<>();
         props.put(org.osgi.framework.Constants.SERVICE_PID, getClass().getName() + ".EventHandler");
         props.put(org.osgi.framework.Constants.SERVICE_DESCRIPTION,
@@ -1093,8 +1135,11 @@ public class Service implements EventHandler {
      * stopping is expected rather than exceptional.
      */
     private void unregisterEventHandler() {
-        final ServiceRegistration<EventHandler> registration = eventHandlerServiceRegistration;
-        eventHandlerServiceRegistration = null;
+        final ServiceRegistration<EventHandler> registration;
+        synchronized (eventHandlerLock) {
+            registration = eventHandlerServiceRegistration;
+            eventHandlerServiceRegistration = null;
+        }
         if (registration != null) {
             LOGGER.info("Unregistering Event Handler");
             try {

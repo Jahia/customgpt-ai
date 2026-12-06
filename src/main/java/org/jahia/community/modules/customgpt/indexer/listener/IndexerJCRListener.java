@@ -44,6 +44,8 @@ public class IndexerJCRListener extends DefaultEventListener {
      * a listener that matches no event at all, for the life of the component.
      */
     private final String[] nodeTypes;
+    /** Set by {@link #close()}; a closed listener ignores every event. */
+    private volatile boolean closed;
 
     public IndexerJCRListener(boolean availableDuringPublish, Service customGptService, Config customGptConfig) {
         this(availableDuringPublish, customGptService, customGptConfig, LOGGER);
@@ -88,6 +90,19 @@ public class IndexerJCRListener extends DefaultEventListener {
         return nodeTypes.length > 0;
     }
 
+    /**
+     * Closes this listener: every later call to {@link #onEvent} returns without doing anything. The service
+     * closes a listener before it asks Jahia to detach it, so the listener stays inert even if Jahia keeps it.
+     */
+    public void close() {
+        closed = true;
+    }
+
+    /** Whether this listener has been closed, or belongs to a service that has been stopped. */
+    public boolean isClosed() {
+        return closed || service.isStopped();
+    }
+
     @Override
     public int getEventTypes() {
         return Event.NODE_ADDED + Event.NODE_REMOVED + Event.NODE_MOVED + PROPERTY_EVENTS;
@@ -108,6 +123,11 @@ public class IndexerJCRListener extends DefaultEventListener {
      */
     @Override
     public void onEvent(EventIterator events) {
+        // Checked before anything else, so an inert listener loads no class of this bundle.
+        if (isClosed()) {
+            LOGGER.debug("Ignoring JCR events: this CustomGPT listener is closed");
+            return;
+        }
         try {
             final IndexOperations customGptIndexOperations = new IndexOperations();
             while (events.hasNext()) {
