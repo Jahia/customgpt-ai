@@ -61,7 +61,8 @@ import org.slf4j.LoggerFactory;
  * 2. POST the HTML as a multipart upload to {@code POST /projects/{id}/sources} to create a CustomGPT page.
  * 3. PATCH the returned page's metadata (title + canonical URL) via {@code PUT .../pages/{pageId}/metadata}.
  * The CustomGPT page ID is persisted on a {@code jnt:customGptIndexEntry} child node so that subsequent
- * updates can delete the old page before posting a new one.
+ * updates can delete the old page before posting a new one. The edit workspace copy is the one indexation reads;
+ * a copy in the live workspace lets the live listener find the page of a node whose deletion is published.
  */
 final class CustomGptIndexerNodeHandler {
 
@@ -620,13 +621,43 @@ final class CustomGptIndexerNodeHandler {
         });
     }
 
-    private static void writeMappingNode(JahiaUser rootUser, String nodePath, String pageId) throws RepositoryException {
+    static void writeMappingNode(JahiaUser rootUser, String nodePath, String pageId) throws RepositoryException {
         JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(rootUser, Constants.EDIT_WORKSPACE, null, session -> {
             final JCRNodeWrapper mappingNode = getOrCreateMappingNode(session, nodePath);
             mappingNode.setProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID, pageId);
             session.save();
             return null;
         });
+        writeLiveMappingNode(rootUser, nodePath, pageId);
+    }
+
+    /**
+     * Records the page id in the live workspace too.
+     *
+     * <p>A published deletion removes the node from the edit workspace before the live workspace moves it to the
+     * trash, so by the time the live listener sees the deletion the edit mapping is gone. The live copy moves to
+     * the trash with its node and is still readable there. The mapping type is {@code jmix:nolive}, so publication
+     * neither copies the edit mapping to live nor removes this one, and it carries {@code j:originWS=live}.
+     *
+     * <p>A failure here does not fail the indexation: the page is in the project and the edit mapping is written.
+     * Only the removal on a later deletion is lost, until the node is indexed again.
+     */
+    static void writeLiveMappingNode(JahiaUser rootUser, String nodePath, String pageId) {
+        try {
+            JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(rootUser, Constants.LIVE_WORKSPACE, null, session -> {
+                if (!session.nodeExists(nodePath)) {
+                    LOGGER.debug("Not recording CustomGPT page {} in live: {} is no longer published", pageId, nodePath);
+                    return null;
+                }
+                final JCRNodeWrapper mappingNode = getOrCreateMappingNode(session, nodePath);
+                mappingNode.setProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID, pageId);
+                session.save();
+                return null;
+            });
+        } catch (RepositoryException | RuntimeException e) {
+            LOGGER.warn("Could not record CustomGPT page {} in the live workspace for {}. The page will not be removed"
+                    + " from the project if the node is deleted, until the node is indexed again.", pageId, nodePath, e);
+        }
     }
 
     private static JCRNodeWrapper getOrCreateMappingNode(JCRSessionWrapper session, String nodePath) throws RepositoryException {

@@ -15,6 +15,7 @@ import org.jahia.community.modules.customgpt.CustomGptConstants;
 import org.jahia.community.modules.customgpt.service.Service;
 import org.jahia.community.modules.customgpt.settings.Config;
 import org.jahia.services.content.JCRCallback;
+import org.jahia.services.content.JCRNodeIteratorWrapper;
 import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.content.JCRObservationManager.EventWrapper;
 import org.jahia.services.content.JCRPropertyWrapper;
@@ -25,10 +26,13 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
+import org.slf4j.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -38,7 +42,8 @@ import static org.mockito.Mockito.when;
 /**
  * How {@link IndexerJCRListener} turns the deletion of an indexed node in live into the removal of its recorded
  * CustomGPT page. A published deletion moves the node to {@code /trash-<uuid>/}; only the NODE_MOVED event of that
- * move carries the path the node had in its site, and the recorded page id is read from that path's mapping node.
+ * move carries the path the node had in its site. The edit node is already gone by then, so the page ids are read
+ * from the live mapping nodes that moved to the trash with it, and the edit mapping is only a fallback.
  */
 public class IndexerJCRListenerDeletionTest {
 
@@ -49,7 +54,9 @@ public class IndexerJCRListenerDeletionTest {
     private static final String PAGE_ID = "42";
 
     private Service service;
+    private Logger deletionLogger;
     private IndexerJCRListener listener;
+    private JCRNodeWrapper page;
     private JCRSessionWrapper liveSession;
     private JCRSessionWrapper editSession;
     private JCRNodeWrapper mappingNode;
@@ -62,10 +69,10 @@ public class IndexerJCRListenerDeletionTest {
         final Config config = mock(Config.class);
         when(config.getContentIndexedMainResources()).thenReturn(Collections.singleton("jnt:page"));
         when(config.getContentIndexedSubNodes()).thenReturn(new HashSet<>());
-        listener = new IndexerJCRListener(true, service, config);
+        deletionLogger = mock(Logger.class);
+        listener = new IndexerJCRListener(true, service, config, deletionLogger);
 
-        final JCRNodeWrapper page = mock(JCRNodeWrapper.class);
-        when(page.isNodeType("jnt:page")).thenReturn(true);
+        page = livePage();
         liveSession = mock(JCRSessionWrapper.class);
         when(liveSession.getNodeByIdentifier(UUID)).thenReturn(page);
 
@@ -160,6 +167,84 @@ public class IndexerJCRListenerDeletionTest {
                 .filter(operation -> PAGE_ID.equals(operation.getCustomGptPageId()))
                 .count();
         assertThat(withPageId).isEqualTo(1);
+    }
+
+    @Test
+    public void moveToTrashQueuesThePageRecordedInLiveWithItsOwnerPath() throws Exception {
+        recordInLive(page, "77");
+
+        listener.onEvent(events(moved(SITE_PATH, TRASH_PATH)));
+
+        final List<IndexOperations.CustomGptIndexOperation> queued = queuedOperations();
+        assertThat(queued).hasSize(1);
+        assertThat(queued.get(0).getType()).isEqualTo(IndexOperations.CustomGptOperationType.NODE_REMOVE);
+        assertThat(queued.get(0).getCustomGptPageId()).isEqualTo("77");
+        assertThat(queued.get(0).getSourcePath()).isEqualTo(SITE_PATH);
+        assertThat(queued.get(0).getNodePath()).isNull();
+        verify(editSession, never()).nodeExists(anyString());
+    }
+
+    @Test
+    public void subtreeDeletionQueuesEachRecordedPageWithItsOwnerPath() throws Exception {
+        final JCRNodeWrapper partners = livePage();
+        final JCRNodeWrapper team = livePage();
+        final JCRNodeWrapper text = livePage();
+        when(partners.getName()).thenReturn("partners");
+        when(team.getName()).thenReturn("team");
+        when(text.getName()).thenReturn("area-main");
+        recordInLive(page, "77");
+        recordInLive(partners, "78", team, text);
+        recordInLive(team, "79");
+        addChildren(page, partners);
+
+        listener.onEvent(events(moved(SITE_PATH, TRASH_PATH)));
+
+        assertThat(queuedOperations())
+                .extracting(IndexOperations.CustomGptIndexOperation::getCustomGptPageId,
+                        IndexOperations.CustomGptIndexOperation::getSourcePath)
+                .containsExactlyInAnyOrder(
+                        org.assertj.core.groups.Tuple.tuple("77", SITE_PATH),
+                        org.assertj.core.groups.Tuple.tuple("78", SITE_PATH + "/partners"),
+                        org.assertj.core.groups.Tuple.tuple("79", SITE_PATH + "/partners/team"));
+    }
+
+    @Test
+    public void deletionWithNoRecordedPageQueuesNothingAndSaysSo() throws Exception {
+        when(editSession.nodeExists(MAPPING_PATH)).thenReturn(false);
+
+        listener.onEvent(events(moved(SITE_PATH, TRASH_PATH)));
+
+        verify(service, never()).produceAsynchronousOperations(any());
+        verify(deletionLogger).info(contains("No CustomGPT page is recorded"), eq(SITE_PATH));
+    }
+
+    private static JCRNodeWrapper livePage() throws Exception {
+        final JCRNodeWrapper node = mock(JCRNodeWrapper.class);
+        when(node.isNodeType("jnt:page")).thenReturn(true);
+        addChildren(node);
+        return node;
+    }
+
+    /** Records {@code pageId} on {@code node} in live, the mapping being its first child before {@code others}. */
+    private static void recordInLive(JCRNodeWrapper node, String pageId, JCRNodeWrapper... others) throws Exception {
+        final JCRPropertyWrapper property = mock(JCRPropertyWrapper.class);
+        when(property.getString()).thenReturn(pageId);
+        final JCRNodeWrapper mapping = mock(JCRNodeWrapper.class);
+        when(mapping.isNodeType(CustomGptConstants.NT_CUSTOM_GPT_INDEX_ENTRY)).thenReturn(true);
+        when(mapping.hasProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID)).thenReturn(true);
+        when(mapping.getProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID)).thenReturn(property);
+        when(node.hasNode(CustomGptConstants.CUSTOMGPT_INDEX_NODE_NAME)).thenReturn(true);
+        when(node.getNode(CustomGptConstants.CUSTOMGPT_INDEX_NODE_NAME)).thenReturn(mapping);
+        final JCRNodeWrapper[] children = new JCRNodeWrapper[others.length + 1];
+        children[0] = mapping;
+        System.arraycopy(others, 0, children, 1, others.length);
+        addChildren(node, children);
+    }
+
+    private static void addChildren(JCRNodeWrapper node, JCRNodeWrapper... children) throws Exception {
+        final JCRNodeIteratorWrapper iterator = mock(JCRNodeIteratorWrapper.class);
+        when(iterator.iterator()).thenAnswer(invocation -> Arrays.asList(children).iterator());
+        when(node.getNodes()).thenReturn(iterator);
     }
 
     private List<IndexOperations.CustomGptIndexOperation> queuedOperations() throws Exception {

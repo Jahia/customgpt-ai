@@ -33,6 +33,8 @@ public class IndexerJCRListener extends DefaultEventListener {
     private static final String DEST_ABS_PATH = "destAbsPath";
     private final Config customGptConfig;
     private final Service service;
+    /** Where a deletion whose page cannot be found is reported; injectable so the report can be tested. */
+    private final Logger deletionLogger;
     /**
      * The node types this listener filters on, resolved ONCE at construction.
      *
@@ -44,7 +46,13 @@ public class IndexerJCRListener extends DefaultEventListener {
     private final String[] nodeTypes;
 
     public IndexerJCRListener(boolean availableDuringPublish, Service customGptService, Config customGptConfig) {
+        this(availableDuringPublish, customGptService, customGptConfig, LOGGER);
+    }
+
+    IndexerJCRListener(boolean availableDuringPublish, Service customGptService, Config customGptConfig,
+            Logger deletionLogger) {
         super();
+        this.deletionLogger = deletionLogger;
         this.customGptConfig = customGptConfig;
         this.availableDuringPublish = availableDuringPublish;
         this.service = customGptService;
@@ -200,6 +208,11 @@ public class IndexerJCRListener extends DefaultEventListener {
         }
     }
 
+    /**
+     * Queues the removal of every CustomGPT page recorded in the live workspace for the deleted node and its
+     * subtree. Each page is queued with the path its node had in the site, which the removal checks the page's host
+     * against.
+     */
     private void handleTrashEvent(String identifier, String originalPath, IndexOperations customGptIndexOperations) {
         if (originalPath == null) {
             LOGGER.warn("Cannot determine original path for deleted node {}, skipping CustomGPT cleanup", identifier);
@@ -209,8 +222,13 @@ public class IndexerJCRListener extends DefaultEventListener {
             JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(null, Constants.LIVE_WORKSPACE, null, session -> {
                 try {
                     final JCRNodeWrapper nodeWrapper = session.getNodeByIdentifier(identifier);
+                    final int queued = queueRecordedPages(nodeWrapper, originalPath, customGptIndexOperations);
                     if (isMainResourceType(nodeWrapper)) {
-                        findAndQueueMappingRemoval(originalPath, customGptIndexOperations);
+                        if (queued == 0 && !findAndQueueMappingRemoval(originalPath, customGptIndexOperations)) {
+                            deletionLogger.info("No CustomGPT page is recorded in the live workspace for the deleted"
+                                    + " node {}. A page indexed before the module recorded page ids in live stays in"
+                                    + " the project: remove it with the orphaned pages sweep.", originalPath);
+                        }
                     } else if (isSubNodeType(nodeWrapper)) {
                         processEvent(new CustomEvent(Event.NODE_REMOVED, identifier, originalPath), originalPath, customGptIndexOperations);
                     }
@@ -222,6 +240,30 @@ public class IndexerJCRListener extends DefaultEventListener {
         } catch (RepositoryException e) {
             LOGGER.warn("Error executing session for trash event on node {}", identifier, e);
         }
+    }
+
+    /**
+     * Walks a trashed node and its subtree, queues the removal of each page recorded on it, and returns how many
+     * were queued. {@code ownerPath} is the path {@code node} had before the deletion.
+     */
+    private int queueRecordedPages(JCRNodeWrapper node, String ownerPath, IndexOperations customGptIndexOperations)
+            throws RepositoryException {
+        int queued = 0;
+        if (node.hasNode(CustomGptConstants.CUSTOMGPT_INDEX_NODE_NAME)) {
+            final JCRNodeWrapper mappingNode = node.getNode(CustomGptConstants.CUSTOMGPT_INDEX_NODE_NAME);
+            if (mappingNode.hasProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID)) {
+                final String pageId = mappingNode.getProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID).getString();
+                processEvent(new CustomEvent(Event.NODE_REMOVED, null, ownerPath, pageId), null, customGptIndexOperations);
+                queued++;
+            }
+        }
+        for (JCRNodeWrapper child : node.getNodes()) {
+            if (!child.isNodeType(CustomGptConstants.NT_CUSTOM_GPT_INDEX_ENTRY)) {
+                queued += queueRecordedPages(child, ownerPath + CustomGptConstants.PATH_DELIMITER + child.getName(),
+                        customGptIndexOperations);
+            }
+        }
+        return queued;
     }
 
     private void handleRegularEvent(EventWrapper event, String nodePath, IndexOperations customGptIndexOperations) throws RepositoryException {
@@ -320,23 +362,48 @@ public class IndexerJCRListener extends DefaultEventListener {
         indexOperations.addOperation(new IndexOperations.CustomGptIndexOperation(IndexOperations.CustomGptOperationType.NODE_INDEX, nodePath));
     }
 
-    private void findAndQueueMappingRemoval(String nodePath, IndexOperations operations) {
+    /**
+     * Queues the removal of the page recorded in the edit workspace for {@code nodePath}, removes that mapping and
+     * its live copy, and returns whether a page was queued.
+     */
+    private boolean findAndQueueMappingRemoval(String nodePath, IndexOperations operations) {
+        boolean queued = false;
         try {
-            JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(null, Constants.EDIT_WORKSPACE, null, editSession -> {
+            queued = Boolean.TRUE.equals(JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(null, Constants.EDIT_WORKSPACE, null, editSession -> {
                 final String mappingPath = CustomGptConstants.buildMappingPath(nodePath);
+                boolean found = false;
                 if (editSession.nodeExists(mappingPath)) {
                     final JCRNodeWrapper mappingNode = editSession.getNode(mappingPath);
                     if (mappingNode.hasProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID)) {
                         final String pageId = mappingNode.getProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID).getString();
                         processEvent(new CustomEvent(Event.NODE_REMOVED, null, nodePath, pageId), null, operations);
+                        found = true;
                     }
                     mappingNode.remove();
                     editSession.save();
                 }
+                return found;
+            }));
+        } catch (RepositoryException e) {
+            LOGGER.warn("Error accessing CustomGPT mapping node for node path {}", nodePath, e);
+        }
+        removeLiveMapping(nodePath);
+        return queued;
+    }
+
+    /** Removes the live copy of a mapping whose page has been queued for removal, if the node is still in live. */
+    private static void removeLiveMapping(String nodePath) {
+        try {
+            JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(null, Constants.LIVE_WORKSPACE, null, liveSession -> {
+                final String mappingPath = CustomGptConstants.buildMappingPath(nodePath);
+                if (liveSession.nodeExists(mappingPath)) {
+                    liveSession.getNode(mappingPath).remove();
+                    liveSession.save();
+                }
                 return null;
             });
         } catch (RepositoryException e) {
-            LOGGER.warn("Error accessing CustomGPT mapping node for node path {}", nodePath, e);
+            LOGGER.warn("Error removing the live CustomGPT mapping node for node path {}", nodePath, e);
         }
     }
 
