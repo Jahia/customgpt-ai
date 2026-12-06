@@ -1,4 +1,40 @@
+import {DocumentNode} from 'graphql';
 import {createUser, deleteUser, executeGroovy, grantRoles} from '@jahia/cypress';
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const getSettings: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getSettings.graphql');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const listSites: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/listSites.graphql');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const getSchedulerJobs: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getSchedulerJobs.graphql');
+
+const FINISHED_JOB_STATUSES = ['SUCCESSFUL', 'FAILED', 'CANCELED'];
+
+/**
+ * Waits until no site indexation is waiting or running: no site reports one, and no site indexation job is
+ * left in the scheduler.
+ *
+ * A site indexation requested without "schedule job ASAP" starts at the next minute, and it reads the
+ * configuration when it starts. One requested by an earlier spec, in a dry run, would otherwise run for real in
+ * the spec that turns the dry run off, and replace every page of the site in the middle of its tests. The job
+ * list is read as well because an immediate run of the same site can report the site as indexed while the
+ * next-minute job is still waiting.
+ */
+export const awaitNoPendingSiteIndexation = (): void => {
+    cy.waitUntil(
+        () =>
+            cy.apollo({query: listSites}).then(sitesResult => {
+                const sites = (sitesResult.data?.admin?.customGpt?.listSites?.sites ?? []) as Array<{indexationStatus: string}>;
+                const isSiteBusy = sites.some(site => site.indexationStatus === 'SCHEDULED' || site.indexationStatus === 'STARTED');
+                return cy.apollo({query: getSchedulerJobs}).then(jobsResult => {
+                    const jobs = (jobsResult.data?.admin?.jahia?.scheduler?.jobs ?? []) as Array<{group: string; jobStatus: string}>;
+                    const hasWaitingJob = jobs.some(job => job.group === 'ReindexJob' && !FINISHED_JOB_STATUSES.includes(job.jobStatus));
+                    return !isSiteBusy && !hasWaitingJob;
+                });
+            }),
+        {timeout: 180000, interval: 5000, errorMsg: 'A site indexation was still waiting or running'}
+    );
+};
 
 /**
  * Provisions the dedicated read-only account the module renders pages as, and mints its API token.
@@ -57,20 +93,42 @@ export const configureIndexer = (
     overrides: Record<string, unknown> = {}
 ): void => {
     provisionIndexer(siteKey);
-    cy.apollo({
-        mutation: saveSettings,
-        variables: {
-            contentIndexedMainResourceTypes: 'jnt:page,jmix:mainResource',
-            projectId: Cypress.env('CUSTOMGPT_PROJECT_ID'),
-            token: Cypress.env('CUSTOMGPT_TOKEN'),
-            jahiaApiToken: INDEXER_TOKEN,
-            dryRun: false,
-            operationsBatchSize: 500,
-            // Hermetic: never inherit an override an earlier spec left behind.
-            serverName: '',
-            siteServerNames: '',
-            userAgent: '',
-            ...overrides
-        }
-    });
+    const variables: Record<string, unknown> = {
+        contentIndexedMainResourceTypes: 'jnt:page,jmix:mainResource',
+        projectId: Cypress.env('CUSTOMGPT_PROJECT_ID'),
+        token: Cypress.env('CUSTOMGPT_TOKEN'),
+        jahiaApiToken: INDEXER_TOKEN,
+        // The CustomGPT service of this run: the harness mock, or the hosted API (see cypress.config.ts).
+        apiBaseUrl: Cypress.env('CUSTOMGPT_API_BASE_URL'),
+        dryRun: false,
+        operationsBatchSize: 500,
+        // Hermetic: never inherit an override an earlier spec left behind.
+        serverName: '',
+        siteServerNames: '',
+        userAgent: '',
+        ...overrides
+    };
+    cy.apollo({mutation: saveSettings, variables});
+    awaitSettings(variables);
+};
+
+/**
+ * Waits until the running configuration carries the project, the API base URL and the dry-run flag just saved.
+ *
+ * The save returns before ConfigurationAdmin delivers the new properties, on its own thread. An index started
+ * in that window reads the previous configuration, which may name another CustomGPT service.
+ */
+export const awaitSettings = (variables: Record<string, unknown>): void => {
+    cy.waitUntil(
+        () =>
+            cy.apollo({query: getSettings}).then(result => {
+                const settings = result.data?.admin?.customGpt?.settings;
+                return (
+                    settings?.projectId === variables.projectId &&
+                    settings?.apiBaseUrl === variables.apiBaseUrl &&
+                    settings?.dryRun === variables.dryRun
+                );
+            }),
+        {timeout: 30000, interval: 1000, errorMsg: 'The CustomGPT settings were not applied'}
+    );
 };

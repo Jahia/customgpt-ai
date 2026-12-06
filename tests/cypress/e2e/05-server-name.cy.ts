@@ -31,7 +31,8 @@ describe('CustomGPT.ai indexation server name', function () {
     const getNodeStatus: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getNodeStatus.graphql');
 
     const siteKey = () => Cypress.env('JAHIA_SITE_KEY') as string;
-    const apiBaseUrl = () => Cypress.env('CUSTOMGPT_API_BASE_URL') as string;
+    // The CustomGPT service the module writes to, as the Cypress container reaches it (see cypress.config.ts).
+    const apiUrl = () => Cypress.env('CUSTOMGPT_API_URL') as string;
     // Each test indexes a DIFFERENT page. The module coalesces index operations per node - the log says
     // "Coalesced 1 index operation(s) for node(s) already queued in this publication; 0 operation(s)
     // dispatched" - so asking for the same page twice in quick succession dispatches only the first, and the
@@ -51,7 +52,7 @@ describe('CustomGPT.ai indexation server name', function () {
     const metadataFor = (pageId: string) =>
         cy.request({
             method: 'GET',
-            url: `${apiBaseUrl()}/projects/${Cypress.env('CUSTOMGPT_PROJECT_ID')}/pages/${pageId}/metadata`,
+            url: `${apiUrl()}/projects/${Cypress.env('CUSTOMGPT_PROJECT_ID')}/pages/${pageId}/metadata`,
             headers: {Authorization: `Bearer ${Cypress.env('CUSTOMGPT_TOKEN')}`},
             failOnStatusCode: false
         });
@@ -140,11 +141,11 @@ describe('CustomGPT.ai indexation server name', function () {
     };
 
     before(function () {
-        if (!Cypress.env('CUSTOMGPT_PROJECT_ID') || !Cypress.env('CUSTOMGPT_TOKEN')) {
-            this.skip();
-        }
-
         cy.login();
+        // The page below is published before the indexer is configured, in a dry run, so its first CustomGPT
+        // page is the one the override test creates. A page recorded under one host is replaced only by a
+        // page of the same host.
+        cy.apollo({mutation: saveSettings, variables: {dryRun: true, scheduleJobASAP: false}});
         cy.apollo({
             mutation: setNodeProperty,
             variables: {

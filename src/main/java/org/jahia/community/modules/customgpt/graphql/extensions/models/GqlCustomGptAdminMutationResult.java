@@ -37,6 +37,7 @@ public class GqlCustomGptAdminMutationResult {
     private static final Logger LOGGER = LoggerFactory.getLogger(GqlCustomGptAdminMutationResult.class);
     private static final String CUSTOM_GPT_ADMIN = "customGptAdmin";
     private static final String CONFIG_PID = "org.jahia.community.modules.customgpt";
+    private static final String PROP_API_BASE_URL = "org.jahia.community.modules.customgpt.apiBaseUrl";
     // Generic client-facing message; the underlying exception detail is logged server-side, never returned.
     private static final String ERR_OPERATION_FAILED = "The CustomGPT operation could not be completed";
     // Site keys are admin-supplied JCR node names; restrict to word chars and hyphen to avoid path traversal/injection.
@@ -150,6 +151,11 @@ public class GqlCustomGptAdminMutationResult {
         // No site keys supplied: trigger a full re-index of every indexable site (documented behaviour),
         // rather than dereferencing a null list.
         if (siteKeys == null) {
+            try {
+                checkSiteAdminOnIndexedSites(customGptService);
+            } catch (RepositoryException e) {
+                throw new DataFetchingException(e);
+            }
             customGptService.reIndexUsingJob();
             return jobDetailList;
         }
@@ -168,6 +174,31 @@ public class GqlCustomGptAdminMutationResult {
         if (!JCRSessionFactory.getInstance().getCurrentUserSession().getNode(path).hasPermission(permission)) {
             throw new AccessDeniedException(permission);
         }
+    }
+
+    /** Operations that act on every indexed site require {@code site-admin} on each of them. */
+    private void checkSiteAdminOnIndexedSites(Service customGptService) throws RepositoryException {
+        for (String siteKey : customGptService.getIndexedSites().keySet()) {
+            checkAdminPermission(CustomGptConstants.PATH_SITES + siteKey, CustomGptConstants.PERM_SITE_ADMIN);
+        }
+    }
+
+    /**
+     * Whether saving {@code submitted} changes the effective API base URL. A blank value stands for the default,
+     * as it does when the configuration is read.
+     */
+    static boolean changesApiBaseUrl(java.util.Dictionary<String, Object> props, String submitted) {
+        if (submitted == null) {
+            return false;
+        }
+        final Object stored = props == null ? null : props.get(PROP_API_BASE_URL);
+        return !effectiveApiBaseUrl(stored == null ? null : stored.toString()).equals(effectiveApiBaseUrl(submitted));
+    }
+
+    private static String effectiveApiBaseUrl(String value) {
+        return value == null || value.trim().isEmpty()
+                ? CustomGptConstants.DEFAULT_CUSTOM_GPT_API_BASE_URL
+                : value.trim();
     }
 
     @GraphQLField
@@ -310,6 +341,9 @@ public class GqlCustomGptAdminMutationResult {
             if (props == null) {
                 props = new java.util.Hashtable<>();
             }
+            if (Boolean.TRUE.equals(scheduleJobASAP) || changesApiBaseUrl(props, apiBaseUrl)) {
+                checkSiteAdminOnIndexedSites(requireService());
+            }
             putIfNotNull(props, "org.jahia.community.modules.customgpt.content.indexedMainResourceTypes", contentIndexedMainResourceTypes);
             putIfNotNull(props, "org.jahia.community.modules.customgpt.content.indexedSubNodeTypes", contentIndexedSubNodeTypes);
             putIfNotNull(props, "org.jahia.community.modules.customgpt.content.indexedFileExtensions", contentIndexedFileExtensions);
@@ -339,10 +373,21 @@ public class GqlCustomGptAdminMutationResult {
             applySiteServerNames(props, siteServerNames);
             config.update(props);
             return Boolean.TRUE;
+        } catch (RepositoryException e) {
+            LOGGER.warn("Permission check failed for saveSettings", e);
+            throw new DataFetchingException(ERR_OPERATION_FAILED);
         } catch (java.io.IOException e) {
             LOGGER.error("Failed to save CustomGPT settings", e);
             return Boolean.FALSE;
         }
+    }
+
+    private static Service requireService() {
+        final Service customGptService = BundleUtils.getOsgiService(Service.class, null);
+        if (customGptService == null) {
+            throw new DataFetchingException(new IllegalStateException("CustomGPT service is not available"));
+        }
+        return customGptService;
     }
 
     @GraphQLField

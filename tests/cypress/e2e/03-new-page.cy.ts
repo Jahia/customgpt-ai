@@ -25,30 +25,27 @@ describe('CustomGPT.ai new page indexing', function () {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const createPage: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/createPage.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const deletePage: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/deletePage.graphql');
+    const markForDeletion: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/markForDeletion.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const listSites: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/listSites.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const getNodeStatus: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getNodeStatus.graphql');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const getLiveNodeStatus: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getLiveNodeStatus.graphql');
 
     const siteKey = () => Cypress.env('JAHIA_SITE_KEY') as string;
-    const apiBaseUrl = () => Cypress.env('CUSTOMGPT_API_BASE_URL') as string;
+    // The CustomGPT service the module writes to, as the Cypress container reaches it (see cypress.config.ts).
+    const apiUrl = () => Cypress.env('CUSTOMGPT_API_URL') as string;
 
     const metadataFor = (pageId: string) =>
         cy.request({
             method: 'GET',
-            url: `${apiBaseUrl()}/projects/${Cypress.env('CUSTOMGPT_PROJECT_ID')}/pages/${pageId}/metadata`,
+            url: `${apiUrl()}/projects/${Cypress.env('CUSTOMGPT_PROJECT_ID')}/pages/${pageId}/metadata`,
             headers: {Authorization: `Bearer ${Cypress.env('CUSTOMGPT_TOKEN')}`},
             failOnStatusCode: false
         });
     const testPageName = 'cypress-indexing-test';
     const testPagePath = () => `/sites/${siteKey()}/home/${testPageName}`;
-
-    before(function () {
-        if (!Cypress.env('CUSTOMGPT_PROJECT_ID') || !Cypress.env('CUSTOMGPT_TOKEN')) {
-            this.skip();
-        }
-    });
 
     // ─── New page lifecycle ──────────────────────────────────────────────────────
 
@@ -165,14 +162,21 @@ describe('CustomGPT.ai new page indexing', function () {
                         expect(response.body.data.url).to.contain(testPageName);
                     });
                 });
+
+            // The page id is also recorded in live, where it is read when the page's deletion is published.
+            cy.apollo({query: getLiveNodeStatus, variables: {path: `${testPagePath()}/customgptIndex`}})
+                .its('data.jcr.nodeByPath.property.value')
+                .should('match', /^[1-9]\d*$/);
         });
 
         it('page is removed from CustomGPT when deleted from JCR', () => {
-            cy.apollo({query: getNodeStatus, variables: {path: `${testPagePath()}/customgptIndex`}})
+            // The live record is the one the removal reads once the deletion is published.
+            cy.apollo({query: getLiveNodeStatus, variables: {path: `${testPagePath()}/customgptIndex`}})
                 .its('data.jcr.nodeByPath.property.value')
                 .as('customGptPageId');
 
-            cy.apollo({mutation: deletePage, variables: {path: testPagePath()}});
+            // Marked for deletion, then published: the publication removes the page from the live workspace.
+            cy.apollo({mutation: markForDeletion, variables: {pathOrId: testPagePath()}});
 
             cy.apollo({
                 mutation: publishNode,
@@ -209,7 +213,7 @@ describe('CustomGPT.ai new page indexing', function () {
                         cy
                             .request({
                                 method: 'GET',
-                                url: `${apiBaseUrl()}/projects/${Cypress.env('CUSTOMGPT_PROJECT_ID')}/pages/${pageId}`,
+                                url: `${apiUrl()}/projects/${Cypress.env('CUSTOMGPT_PROJECT_ID')}/pages/${pageId}`,
                                 headers: {Authorization: `Bearer ${Cypress.env('CUSTOMGPT_TOKEN')}`},
                                 failOnStatusCode: false
                             })

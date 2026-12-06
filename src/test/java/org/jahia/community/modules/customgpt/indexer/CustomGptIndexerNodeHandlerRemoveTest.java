@@ -38,7 +38,8 @@ public class CustomGptIndexerNodeHandlerRemoveTest {
         final OkHttpClient client = mock(OkHttpClient.class);
         final Call call = mock(Call.class);
         when(client.newCall(any())).thenReturn(call);
-        when(call.execute()).thenReturn(new Response.Builder()
+        // A fresh response per call: the previous page's metadata is read before the DELETE.
+        when(call.execute()).thenAnswer(invocation -> new Response.Builder()
                 .request(new Request.Builder().url("https://api.example/projects/1/pages/42").build())
                 .protocol(Protocol.HTTP_1_1)
                 .code(status)

@@ -1,0 +1,9 @@
+query getLiveNodeStatus($path: String!) {
+    jcr(workspace: LIVE) {
+        nodeByPath(path: $path) {
+            property(name: "customGptPageId") {
+                value
+            }
+        }
+    }
+}

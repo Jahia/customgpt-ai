@@ -1,7 +1,42 @@
 services:
+    # One-shot: writes the mock's TLS key and a copy of the JDK trust store that also trusts it. The module only
+    # accepts an https:// API base URL, so the Jahia JVM has to trust the mock's certificate. Runs in the Jahia
+    # image for its keytool, and only writes when the volume is empty.
+    customgpt-mock-certs:
+        image: '${JAHIA_IMAGE}'
+        container_name: customgpt-mock-certs
+        user: root
+        entrypoint: ['/bin/bash', '/customgpt-mock/make-certs.sh']
+        volumes:
+            - ./customgpt-mock:/customgpt-mock:ro
+            - customgpt-certs:/customgpt-certs
+        networks:
+            - stack
+    # In-memory stand-in for the CustomGPT API. The module calls it over https on 8443; the specs read it, and its
+    # /__admin endpoints, over http on 8080. No host port: only the stack network reaches it.
+    customgpt-mock:
+        image: '${TESTS_IMAGE}'
+        container_name: customgpt-mock
+        entrypoint: ['node', '/customgpt-mock/server.js']
+        depends_on:
+            customgpt-mock-certs:
+                condition: service_completed_successfully
+        volumes:
+            - ./customgpt-mock:/customgpt-mock:ro
+            - customgpt-certs:/customgpt-certs:ro
+        healthcheck:
+            test: ['CMD', 'node', '-e', "require('http').get('http://localhost:8080/__admin/health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+            interval: 5s
+            timeout: 3s
+            retries: 12
+        networks:
+            - stack
     jahia:
         image: '${JAHIA_IMAGE}'
         container_name: jahia
+        depends_on:
+            customgpt-mock-certs:
+                condition: service_completed_successfully
         ports:
             - '8080:8080'
             - '8000:8000'
@@ -9,6 +44,10 @@ services:
             - SUPER_USER_PASSWORD=${SUPER_USER_PASSWORD}
             - JAHIA_LICENSE=${JAHIA_LICENSE}
             - JPDA=true
+            # The JDK's default trust store plus the mock's certificate (see customgpt-mock-certs).
+            - CATALINA_OPTS=-Djavax.net.ssl.trustStore=/customgpt-certs/truststore.jks -Djavax.net.ssl.trustStorePassword=changeit
+        volumes:
+            - customgpt-certs:/customgpt-certs:ro
         extra_hosts:
             - jahia:127.0.0.1
             # The indexer fetches pages from the host named by the module's server name, and that same name is
@@ -29,17 +68,24 @@ services:
         container_name: cypress
         depends_on:
             - jahia
+            - customgpt-mock
         environment:
             - MANIFEST=${MANIFEST}
             - SUPER_USER_PASSWORD=${SUPER_USER_PASSWORD}
             - JAHIA_URL=http://jahia:8080
             - NEXUS_USERNAME=${NEXUS_USERNAME}
             - NEXUS_PASSWORD=${NEXUS_PASSWORD}
-            - CUSTOMGPT_PROJECT_ID=${CUSTOMGPT_PROJECT_ID}
-            - CUSTOMGPT_TOKEN=${CUSTOMGPT_TOKEN}
-            - CUSTOMGPT_API_BASE_URL=${CUSTOMGPT_API_BASE_URL}
+            # Without a project id and a token, cypress.config.ts points the module and the specs at the mock.
+            # With both, they use CUSTOMGPT_API_BASE_URL (the hosted API by default), as before.
+            - CUSTOMGPT_PROJECT_ID=${CUSTOMGPT_PROJECT_ID:-}
+            - CUSTOMGPT_TOKEN=${CUSTOMGPT_TOKEN:-}
+            - CUSTOMGPT_API_BASE_URL=${CUSTOMGPT_API_BASE_URL:-}
+            - CUSTOMGPT_API_URL=${CUSTOMGPT_API_URL:-}
+            - CUSTOMGPT_MOCK_URL=${CUSTOMGPT_MOCK_URL:-}
             - JAHIA_SITE_KEY=${JAHIA_SITE_KEY}
         networks:
             - stack
 networks:
     stack:
+volumes:
+    customgpt-certs:

@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import javax.jcr.RepositoryException;
 import org.apache.commons.io.IOUtils;
 import org.jahia.services.content.decorator.JCRFileContent;
@@ -60,7 +61,8 @@ import org.slf4j.LoggerFactory;
  * 2. POST the HTML as a multipart upload to {@code POST /projects/{id}/sources} to create a CustomGPT page.
  * 3. PATCH the returned page's metadata (title + canonical URL) via {@code PUT .../pages/{pageId}/metadata}.
  * The CustomGPT page ID is persisted on a {@code jnt:customGptIndexEntry} child node so that subsequent
- * updates can delete the old page before posting a new one.
+ * updates can delete the old page before posting a new one. The edit workspace copy is the one indexation reads;
+ * a copy in the live workspace lets the live listener find the page of a node whose deletion is published.
  */
 final class CustomGptIndexerNodeHandler {
 
@@ -80,6 +82,8 @@ final class CustomGptIndexerNodeHandler {
     private static final int HTTP_NOT_FOUND = 404;
     /** How many times a missing URL is re-read before it is believed missing. */
     private static final int URL_READ_ATTEMPTS = 2;
+    /** CustomGPT page ids are positive integers. */
+    private static final Pattern PAGE_ID = Pattern.compile("[1-9]\\d{0,18}");
 
     private CustomGptIndexerNodeHandler() {
         throw new IllegalStateException("Utility class");
@@ -107,7 +111,8 @@ final class CustomGptIndexerNodeHandler {
             }
         }
         for (String customGptPageToRemove : customGptIndexer.getCustomGptPageToRemove()) {
-            delete(customGptClient, customGptPageToRemove, customGptIndexer);
+            delete(customGptClient, customGptPageToRemove, customGptIndexer.getCustomGptPageOwner(customGptPageToRemove),
+                    customGptIndexer);
         }
 
         for (CustomGptRequest request : requests) {
@@ -123,10 +128,27 @@ final class CustomGptIndexerNodeHandler {
         LOGGER.debug("Ending to handle nodes to reindex");
     }
 
-    private static void delete(OkHttpClient customGptClient, String pageId, Indexer customGptIndexer) throws IOException {
+    private static void delete(OkHttpClient customGptClient, String pageId, String ownerPath, Indexer customGptIndexer)
+            throws IOException {
+        if (!isValidPageId(pageId)) {
+            LOGGER.warn("Skipping the removal of CustomGPT page '{}': not a page id", SecurityUtils.sanitizeForLog(pageId));
+            return;
+        }
         String apiBaseUrl = getApiBaseUrl(customGptIndexer);
-        final int status = deleteCustomGptPage(customGptClient,
-                customGptIndexer.getCustomGptConfig().getCustomGptProjectId(), pageId, apiBaseUrl);
+        final String projectId = customGptIndexer.getCustomGptConfig().getCustomGptProjectId();
+        final String siteHost = siteHostOf(customGptIndexer, ownerPath);
+        if (siteHost != null) {
+            try {
+                if (!isPageOnHost(customGptClient, projectId, pageId, apiBaseUrl, siteHost)) {
+                    LOGGER.warn("Skipping the removal of CustomGPT page {}: it is not stored under {}", pageId, siteHost);
+                    return;
+                }
+            } catch (PageGoneException e) {
+                LOGGER.debug("CustomGPT page {} is already gone", pageId, e);
+                return;
+            }
+        }
+        final int status = deleteCustomGptPage(customGptClient, projectId, pageId, apiBaseUrl);
         if (!isPageGone(status)) {
             // Nothing is added in this path, so there is no duplicate to prevent - but a page the module believes
             // it deleted and which is still answering queries needs to be visible rather than silently assumed.
@@ -246,9 +268,29 @@ final class CustomGptIndexerNodeHandler {
         if (existingPageId == null) {
             return;
         }
+        if (!isValidPageId(existingPageId)) {
+            LOGGER.warn("Ignoring the CustomGPT page id recorded for {}: not a page id", nodePath);
+            return;
+        }
+        final String projectId = customGptIndexer.getCustomGptConfig().getCustomGptProjectId();
+        final boolean onHost;
+        try {
+            onHost = isPageOnHost(customGptClient, projectId, existingPageId, apiBaseUrl, url);
+        } catch (PageGoneException e) {
+            LOGGER.debug("CustomGPT page {} recorded for {} is already gone", existingPageId, url, e);
+            return;
+        } catch (IOException e) {
+            throw new IOException("Could not read the previous CustomGPT page " + existingPageId + " for " + url
+                    + ". Not adding a replacement, because that would leave the previous page in the project as a"
+                    + " duplicate. This node will be retried on its next publication.", e);
+        }
+        if (!onHost) {
+            throw new IOException("The previous CustomGPT page " + existingPageId + " recorded for " + url
+                    + " is stored under another host. Not removing it, and not adding a replacement that would"
+                    + " leave it in the project as a duplicate.");
+        }
         LOGGER.info("Removing page with the id {} for the url {}, language {}", existingPageId, url, language);
-        final int status = deleteCustomGptPage(customGptClient,
-                customGptIndexer.getCustomGptConfig().getCustomGptProjectId(), existingPageId, apiBaseUrl);
+        final int status = deleteCustomGptPage(customGptClient, projectId, existingPageId, apiBaseUrl);
         if (!isPageGone(status)) {
             // Abort rather than add a replacement. The previous page may still be in the project, and adding
             // another copy is precisely how re-publishing an already-indexed page accumulated duplicates: this
@@ -456,6 +498,63 @@ final class CustomGptIndexerNodeHandler {
         return null;
     }
 
+    /** Whether {@code pageId} is a CustomGPT page id. */
+    static boolean isValidPageId(String pageId) {
+        return pageId != null && PAGE_ID.matcher(pageId).matches();
+    }
+
+    /**
+     * Whether the page stores a URL on the host of {@code expectedUrl}. A page that stores no URL, or an expected
+     * URL with no host, is accepted.
+     *
+     * @throws PageGoneException when the project no longer holds the page
+     */
+    static boolean isPageOnHost(OkHttpClient customGptClient, String projectId, String pageId, String apiBaseUrl,
+            String expectedUrl) throws IOException {
+        final String expectedHost = hostOf(expectedUrl);
+        if (expectedHost == null) {
+            return true;
+        }
+        final String storedUrl = readStoredUrl(customGptClient, projectId, pageId, apiBaseUrl);
+        return storedUrl == null || expectedHost.equals(hostOf(storedUrl));
+    }
+
+    private static String hostOf(String url) {
+        if (StringUtils.isBlank(url)) {
+            return null;
+        }
+        try {
+            final String host = URI.create(url.trim()).getHost();
+            return host == null ? null : host.toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** The host the site holding {@code nodePath} is indexed under, or null when it cannot be resolved. */
+    private static String siteHostOf(Indexer customGptIndexer, String nodePath) {
+        final String siteKey = StringUtils.substringBefore(
+                StringUtils.substringAfter(StringUtils.defaultString(nodePath), CustomGptConstants.PATH_SITES),
+                CustomGptConstants.PATH_DELIMITER);
+        if (StringUtils.isEmpty(siteKey)) {
+            return null;
+        }
+        try {
+            final JCRSessionWrapper session = customGptIndexer.getSystemSession();
+            final String sitePath = CustomGptConstants.PATH_SITES + siteKey;
+            if (!session.nodeExists(sitePath)) {
+                return null;
+            }
+            final JCRNodeWrapper site = session.getNode(sitePath);
+            return site instanceof JCRSiteNode
+                    ? StringUtils.trimToNull(Utils.getHostName((JCRSiteNode) site, customGptIndexer.getCustomGptConfig()))
+                    : null;
+        } catch (RepositoryException e) {
+            LOGGER.debug("Cannot resolve the site of {}", nodePath, e);
+            return null;
+        }
+    }
+
     /** {@code GET /projects/{projectId}/pages/{pageId}/metadata}, returning its {@code data} object. */
     static JSONObject fetchPageMetadata(OkHttpClient customGptClient, String projectId, String pageId,
             String apiBaseUrl) throws IOException {
@@ -522,13 +621,43 @@ final class CustomGptIndexerNodeHandler {
         });
     }
 
-    private static void writeMappingNode(JahiaUser rootUser, String nodePath, String pageId) throws RepositoryException {
+    static void writeMappingNode(JahiaUser rootUser, String nodePath, String pageId) throws RepositoryException {
         JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(rootUser, Constants.EDIT_WORKSPACE, null, session -> {
             final JCRNodeWrapper mappingNode = getOrCreateMappingNode(session, nodePath);
             mappingNode.setProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID, pageId);
             session.save();
             return null;
         });
+        writeLiveMappingNode(rootUser, nodePath, pageId);
+    }
+
+    /**
+     * Records the page id in the live workspace too.
+     *
+     * <p>A published deletion removes the node from the edit workspace before the live workspace moves it to the
+     * trash, so by the time the live listener sees the deletion the edit mapping is gone. The live copy moves to
+     * the trash with its node and is still readable there. The mapping type is {@code jmix:nolive}, so publication
+     * neither copies the edit mapping to live nor removes this one, and it carries {@code j:originWS=live}.
+     *
+     * <p>A failure here does not fail the indexation: the page is in the project and the edit mapping is written.
+     * Only the removal on a later deletion is lost, until the node is indexed again.
+     */
+    static void writeLiveMappingNode(JahiaUser rootUser, String nodePath, String pageId) {
+        try {
+            JCRTemplate.getInstance().doExecuteWithSystemSessionAsUser(rootUser, Constants.LIVE_WORKSPACE, null, session -> {
+                if (!session.nodeExists(nodePath)) {
+                    LOGGER.debug("Not recording CustomGPT page {} in live: {} is no longer published", pageId, nodePath);
+                    return null;
+                }
+                final JCRNodeWrapper mappingNode = getOrCreateMappingNode(session, nodePath);
+                mappingNode.setProperty(CustomGptConstants.PROP_CUSTOM_GPT_PAGE_ID, pageId);
+                session.save();
+                return null;
+            });
+        } catch (RepositoryException | RuntimeException e) {
+            LOGGER.warn("Could not record CustomGPT page {} in the live workspace for {}. The page will not be removed"
+                    + " from the project if the node is deleted, until the node is indexed again.", pageId, nodePath, e);
+        }
     }
 
     private static JCRNodeWrapper getOrCreateMappingNode(JCRSessionWrapper session, String nodePath) throws RepositoryException {
