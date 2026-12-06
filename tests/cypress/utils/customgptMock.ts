@@ -43,3 +43,23 @@ export const metadataReadsOf = (state: MockProjectState, pageId: string | number
 
 export const deletes = (state: MockProjectState): MockRequest[] =>
     state.requests.filter(request => request.method === 'DELETE');
+
+export const pagesWithUrlContaining = (state: MockProjectState, fragment: string): MockPage[] =>
+    state.pages.filter(page => (page.url || '').includes(fragment));
+
+/**
+ * Waits until the mock has received no request for `quietMs`, so that every indexation the module queued has
+ * finished before a spec counts pages.
+ */
+export const waitForMockQuiet = (quietMs = 5000, timeout = 60000): void => {
+    let previousSeq = -1;
+    cy.waitUntil(
+        () =>
+            readMockProject().then(state => {
+                const quiet = state.lastSeq === previousSeq;
+                previousSeq = state.lastSeq;
+                return quiet;
+            }),
+        {timeout, interval: quietMs, errorMsg: 'The CustomGPT mock kept receiving requests'}
+    );
+};

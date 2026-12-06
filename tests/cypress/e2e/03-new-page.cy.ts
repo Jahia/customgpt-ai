@@ -1,5 +1,6 @@
 import {DocumentNode} from 'graphql';
 import {configureIndexer} from '../utils/indexer';
+import {mockUrl, pagesWithUrlContaining, readMockProject, waitForMockQuiet} from '../utils/customgptMock';
 
 describe('CustomGPT.ai new page indexing', function () {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -167,6 +168,25 @@ describe('CustomGPT.ai new page indexing', function () {
             cy.apollo({query: getLiveNodeStatus, variables: {path: `${testPagePath()}/customgptIndex`}})
                 .its('data.jcr.nodeByPath.property.value')
                 .should('match', /^[1-9]\d*$/);
+        });
+
+        it('publication leaves exactly one CustomGPT page for the new page', function () {
+            // Reads the mock's own state, which the hosted service does not expose.
+            if (!mockUrl()) {
+                this.skip();
+            }
+
+            // Every indexation the publication and the explicit re-index queued has to be over before counting.
+            waitForMockQuiet();
+
+            cy.apollo({query: getLiveNodeStatus, variables: {path: `${testPagePath()}/customgptIndex`}})
+                .its('data.jcr.nodeByPath.property.value')
+                .then(pageId => {
+                    readMockProject().then(state => {
+                        const pages = pagesWithUrlContaining(state, `/${testPageName}`);
+                        expect(pages.map(page => String(page.id)), 'pages for the new page').to.deep.equal([String(pageId)]);
+                    });
+                });
         });
 
         it('page is removed from CustomGPT when deleted from JCR', () => {
