@@ -30,6 +30,8 @@ describe('CustomGPT.ai new page indexing', function () {
     const listSites: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/listSites.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const getNodeStatus: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getNodeStatus.graphql');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const getLiveNodeStatus: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getLiveNodeStatus.graphql');
 
     const siteKey = () => Cypress.env('JAHIA_SITE_KEY') as string;
     // The CustomGPT service the module writes to, as the Cypress container reaches it (see cypress.config.ts).
@@ -160,10 +162,16 @@ describe('CustomGPT.ai new page indexing', function () {
                         expect(response.body.data.url).to.contain(testPageName);
                     });
                 });
+
+            // The page id is also recorded in live, where it is read when the page's deletion is published.
+            cy.apollo({query: getLiveNodeStatus, variables: {path: `${testPagePath()}/customgptIndex`}})
+                .its('data.jcr.nodeByPath.property.value')
+                .should('match', /^[1-9]\d*$/);
         });
 
         it('page is removed from CustomGPT when deleted from JCR', () => {
-            cy.apollo({query: getNodeStatus, variables: {path: `${testPagePath()}/customgptIndex`}})
+            // The live record is the one the removal reads once the deletion is published.
+            cy.apollo({query: getLiveNodeStatus, variables: {path: `${testPagePath()}/customgptIndex`}})
                 .its('data.jcr.nodeByPath.property.value')
                 .as('customGptPageId');
 

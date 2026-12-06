@@ -42,6 +42,8 @@ describe('CustomGPT.ai — recorded page ids and the site they belong to', funct
     const startNodeIndex: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/mutation/startNodeIndex.graphql');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const getNodeStatus: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getNodeStatus.graphql');
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const getLiveNodeStatus: DocumentNode = require('graphql-tag/loader!../fixtures/graphql/query/getLiveNodeStatus.graphql');
 
     // Site A is the suite's site; site B is created here. Both host names resolve inside the Jahia container
     // (docker-compose extra_hosts), and each site is indexed under its own one.
@@ -69,6 +71,12 @@ describe('CustomGPT.ai — recorded page ids and the site they belong to', funct
     const pageIdOf = (path: string): Cypress.Chainable<string> =>
         cy
             .apollo({query: getNodeStatus, variables: {path: `${path}/customgptIndex`}})
+            .then(result => (result.data?.jcr?.nodeByPath?.property?.value as string) || '');
+
+    /** The page id the module recorded in live, which an editor cannot write and which a deletion reads. */
+    const livePageIdOf = (path: string): Cypress.Chainable<string> =>
+        cy
+            .apollo({query: getLiveNodeStatus, variables: {path: `${path}/customgptIndex`}})
             .then(result => (result.data?.jcr?.nodeByPath?.property?.value as string) || '');
 
     const escapeForPattern = (text: string) => text.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
@@ -238,27 +246,22 @@ describe('CustomGPT.ai — recorded page ids and the site they belong to', funct
         pageIdOf(pathInB(B_PAGE)).should('eq', recorded.pageA);
     });
 
-    it('leaves another site\'s indexed page in place when a page that records its id is deleted', () => {
+    it('removes the node\'s own page and leaves another site\'s page in place when a page that records its id is deleted', () => {
         pageIdOf(pathInB(B_PAGE)).should('eq', recorded.pageA);
+        // The editor changed the edit record only: live still records the page the module added for the node.
+        livePageIdOf(pathInB(B_PAGE)).should('eq', recorded.pageB);
 
         readMockProject().its('lastSeq').then(since => {
             cy.apollo({mutation: markForDeletion, variables: {pathOrId: pathInB(B_PAGE)}});
             publish(pathInB(B_PAGE));
 
             cy.waitUntil(
-                () =>
-                    readMockProject(since).then(
-                        state =>
-                            metadataReadsOf(state, recorded.pageA).length > 0 ||
-                            requestsFor(state, 'DELETE', recorded.pageA).length > 0
-                    ),
-                {timeout: 120000, interval: 2000, errorMsg: 'The removal of the node of site B never reached CustomGPT'}
+                () => readMockProject(since).then(state => requestsFor(state, 'DELETE', recorded.pageB).length > 0),
+                {timeout: 120000, interval: 2000, errorMsg: 'The page of the deleted node of site B was never removed'}
             );
-            // A delete, when one is sent, follows the metadata read within the same call.
-            // eslint-disable-next-line cypress/no-unnecessary-waiting
-            cy.wait(3000);
 
             readMockProject(since).then(state => {
+                expect(findPage(state, recorded.pageB), 'page of the deleted node').to.be.undefined;
                 expect(requestsFor(state, 'DELETE', recorded.pageA), 'deletes of the page of site A').to.have.length(0);
                 expect(findPage(state, recorded.pageA)?.url, 'page of site A').to.eq(recorded.urlA);
             });
