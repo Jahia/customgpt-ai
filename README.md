@@ -17,7 +17,7 @@ Jahia module that integrates with the [CustomGPT.ai](https://customgpt.ai) API t
 
 | Dependency | Version |
 |---|---|
-| Jahia | ≥ 8.2.3.0 |
+| Jahia | ≥ 8.2.3.11 |
 | graphql-dxm-provider | ≥ 3.4.0 |
 | sitemap module | any |
 
