@@ -17,7 +17,7 @@ This document captures the contracts, patterns, and pitfalls needed to generate 
 
 | Layer | Technology |
 |---|---|
-| Build | Maven 3 + `frontend-maven-plugin` (Node v22.6.0, Yarn 1.22.21, webpack) |
+| Build | Maven 3 + `frontend-maven-plugin` (Node, Yarn 4 through `.yarnrc.yml` `yarnPath`, Vite + `@jahia/vite-federation-plugin`) |
 | Backend | Java 11, OSGi DS (`@Component`, `@Reference`), Jahia 8.2+ |
 | HTTP client | OkHttp3 4.12 (`customGptClient` with Bearer `Authenticator` + `RateLimitInterceptor`) |
 | GraphQL | `graphql-dxm-provider` 3.4 — annotation-driven (`@GraphQLField`, `@GraphQLName`, etc.) |
@@ -42,11 +42,11 @@ src/main/java/org/jahia/community/modules/customgpt/
 src/javascript/CustomGptSettings/
   CustomGptSettings.jsx                       # Main React component
   CustomGptSettings.gql.js                   # GQL queries/mutations (Apollo gql tag)
-  CustomGptSettings.scss                      # CSS Modules SCSS
+  CustomGptSettings.module.scss               # CSS Modules SCSS
 
 src/main/resources/
   javascript/locales/{en,fr,de}.json          # i18next locale files (nested JSON)
-  javascript/apps/                            # Webpack output (DO NOT edit manually)
+  javascript/apps/                            # Vite output (DO NOT edit manually)
   resources/customgpt-ai_{en,fr,de}.properties  # Jahia server-side i18n (NOT used by React)
   META-INF/configurations/org.jahia.community.modules.customgpt.cfg  # Default OSGi config
 ```
@@ -205,7 +205,7 @@ JSON locale structure (nested under `"label"`):
 
 ### CSS Modules
 
-SCSS file is `CustomGptSettings.scss`. All classes are accessed via `styles.cgpt_*`. The container must have:
+SCSS file is `CustomGptSettings.module.scss`. All classes are accessed via `styles.cgpt_*`. The container must have:
 ```scss
 .cgpt_container {
     height: 100%;
@@ -235,11 +235,11 @@ mvn install -DskipTests             # skip tests
 The `frontend-maven-plugin` (v1.15.0) runs three executions at `generate-resources`:
 1. `install-node-and-yarn` — downloads Node v22.6.0 and Yarn v1.22.21 into `node/`
 2. `yarn install` — installs JS dependencies
-3. `yarn build:production` — runs webpack, outputs to `src/main/resources/javascript/apps/`
+3. `yarn build` — runs Vite, outputs to `src/main/resources/javascript/apps/`
 
 The following generated artefacts are gitignored — **never commit them**:
 - `node/` — Node.js runtime downloaded at build time
-- `src/main/resources/javascript/apps/*.js` and `*.js.map` — webpack bundle outputs
+- `src/main/resources/javascript/apps/*.js` and `*.js.map`, `assets/`, `.vite/` and `mf-*.json` — Vite bundle outputs
 - `src/main/resources/javascript/apps/bom/` and `.well-known/` — SBOM outputs
 - `tests/artifacts/*.jar` — test artifact JARs
 
@@ -258,7 +258,7 @@ Tests use `cy.apollo(...)` for GraphQL calls. GraphQL fixture files are in `test
 
 ## Common pitfalls
 
-1. **Never edit `src/main/resources/javascript/apps/` directly** — it is webpack output.
+1. **Never edit `src/main/resources/javascript/apps/` directly** — it is Vite output.
 2. **`.properties` files are NOT i18next** — React UI translations belong in JSON locale files only.
 3. **`GqlSettings` uses a Builder** — construct it with `GqlSettings.builder().<setters>.build()`. All 17 fields have a corresponding fluent setter. The GraphQL schema is unaffected (schema reflects getters, not the constructor).
 4. **OkHttp response bodies must be closed** — always use try-with-resources or explicit `close()` on `Response`.
