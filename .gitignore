@@ -25,6 +25,7 @@ src/main/resources/javascript/apps/.well-known/
 src/main/resources/javascript/apps/.vite/
 src/main/resources/javascript/apps/assets/
 src/main/resources/javascript/apps/mf-*.json
+src/main/resources/javascript/apps/package.json
 
 # Node.js runtime downloaded by frontend-maven-plugin
 /node/
