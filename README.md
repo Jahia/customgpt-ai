@@ -17,7 +17,7 @@ Jahia module that integrates with the [CustomGPT.ai](https://customgpt.ai) API t
 
 | Dependency | Version |
 |---|---|
-| Jahia | ≥ 8.2.3.0 |
+| Jahia | ≥ 8.2.3.11 |
 | graphql-dxm-provider | ≥ 3.4.0 |
 | sitemap module | any |
 
@@ -27,7 +27,7 @@ Jahia module that integrates with the [CustomGPT.ai](https://customgpt.ai) API t
 mvn install
 ```
 
-The `frontend-maven-plugin` handles Node/Yarn installation and the webpack production build automatically during `generate-resources`.
+The `frontend-maven-plugin` handles Node/Yarn installation and the Vite build automatically during `generate-resources`.
 
 ## Configuration
 

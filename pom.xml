@@ -4,7 +4,7 @@
     <parent>
         <groupId>org.jahia.modules</groupId>
         <artifactId>jahia-modules</artifactId>
-        <version>8.2.3.2</version>
+        <version>8.2.3.11</version>
     </parent>
     <groupId>org.jahia.modules.community</groupId>
     <artifactId>customgpt-ai</artifactId>
@@ -13,8 +13,8 @@
     <name>customGPT.ai</name>
     <description>This module allows the update of customGPT.ai</description>
     <properties>
-        <yarn.arguments>build:production</yarn.arguments>
-        <jahia-depends>default,graphql-dxm-provider,sitemap</jahia-depends>
+        <yarn.arguments>build</yarn.arguments>
+        <jahia-depends>default,graphql-dxm-provider,sitemap,app-shell=4.1</jahia-depends>
         <jahia-deploy-on-site>system</jahia-deploy-on-site>
         <jahia-module-type>system</jahia-module-type>
         <jahia.plugin.version>6.10</jahia.plugin.version>
@@ -40,7 +40,7 @@
         <sonar.projectKey>org.jahia.modules.community:customgpt-ai</sonar.projectKey>
         <sonar.sources>pom.xml,src/javascript,src/main</sonar.sources>
         <sonar.tests>src/test</sonar.tests>
-        <sonar.exclusions>src/main/resources/javascript/apps/**,**/*.test.jsx,**/*.test.js,src/javascript/index.js,src/main/resources/resources/**</sonar.exclusions>
+        <sonar.exclusions>src/main/resources/javascript/apps/**,**/*.test.jsx,**/*.test.js,src/main/resources/resources/**</sonar.exclusions>
     </properties>
     <scm>
         <connection>scm:git:git@github.com:Jahia/customgpt-ai.git</connection>

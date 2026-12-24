@@ -1,6 +1,6 @@
 import React from 'react';
 import {useTranslation} from 'react-i18next';
-import styles from './CustomGptSettings.scss';
+import styles from './CustomGptSettings.module.scss';
 
 /**
  * Editor for the per-site server-name overrides.

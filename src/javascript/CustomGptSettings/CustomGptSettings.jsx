@@ -2,7 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {useMutation, useQuery} from '@apollo/client';
 import {useTranslation} from 'react-i18next';
 import {Button, Loader, Typography} from '@jahia/moonstone';
-import styles from './CustomGptSettings.scss';
+import styles from './CustomGptSettings.module.scss';
 import {SiteServerNames} from './SiteServerNames';
 import {GET_SETTINGS, PURGE_ALL_PAGES, SAVE_SETTINGS} from './CustomGptSettings.gql';
 import {

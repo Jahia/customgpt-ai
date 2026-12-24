@@ -1,15 +1,16 @@
 import React from 'react';
+import {vi} from 'vitest';
 import {render, screen, fireEvent, waitFor} from '@testing-library/react';
 import CustomGptSettingsAdmin from './CustomGptSettings';
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 // Translate by echoing the key so assertions stay independent of locale copy.
-jest.mock('react-i18next', () => ({
+vi.mock('react-i18next', () => ({
     useTranslation: () => ({t: key => key})
 }));
 
-jest.mock('@jahia/moonstone', () => {
-    const React = require('react');
+vi.mock('@jahia/moonstone', async () => {
+    const {default: React} = await import('react');
     return {
         // Forward id/type/onClick/disabled so role/label queries, focus, and native form
         // submission work. The Save button is type="submit" and relies solely on the form's
@@ -26,7 +27,7 @@ let mockUseQueryReturn;
 let mockSaveSettings;
 let mockPurgeAllPages;
 
-jest.mock('@apollo/client', () => ({
+vi.mock('@apollo/client', () => ({
     gql: () => ({}),
     useQuery: () => mockUseQueryReturn,
     useMutation: fn => {
@@ -40,7 +41,7 @@ jest.mock('@apollo/client', () => ({
 }));
 
 // Make the gql document objects identifiable strings for the useMutation mock above.
-jest.mock('./CustomGptSettings.gql', () => ({
+vi.mock('./CustomGptSettings.gql', () => ({
     GET_SETTINGS: 'GET_SETTINGS',
     SAVE_SETTINGS: 'SAVE_SETTINGS',
     PURGE_ALL_PAGES: 'PURGE_ALL_PAGES'
@@ -77,8 +78,8 @@ const fullSettings = {
 const settingsData = settings => ({admin: {customGpt: {settings}}});
 
 beforeEach(() => {
-    mockSaveSettings = jest.fn().mockResolvedValue({data: {admin: {customGpt: {saveSettings: true}}}});
-    mockPurgeAllPages = jest.fn().mockResolvedValue({data: {admin: {customGpt: {purgeAllPages: 3}}}});
+    mockSaveSettings = vi.fn().mockResolvedValue({data: {admin: {customGpt: {saveSettings: true}}}});
+    mockPurgeAllPages = vi.fn().mockResolvedValue({data: {admin: {customGpt: {purgeAllPages: 3}}}});
     mockUseQueryReturn = {data: undefined, loading: false};
 });
 
