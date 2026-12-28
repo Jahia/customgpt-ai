@@ -103,7 +103,8 @@
     border-color: #767676;
 
     /* SC 2.4.7 Focus Visible */
-    &:focus-within {
+    /* Moonstone draws a pale focus outline (1.74:1 on white) with a rule of high specificity: the repeated pseudo-class outranks it. */
+    &:focus-within:focus-within {
         outline: 2px solid #0077cc;
         outline-offset: 2px;
         border-color: #0077cc;
