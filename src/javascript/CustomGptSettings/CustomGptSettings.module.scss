@@ -37,7 +37,8 @@
     width: 100%;
 }
 
-.cgpt_description {
+/* The doubled class outranks the margin that Moonstone resets on Typography. */
+.cgpt_description.cgpt_description {
     margin-bottom: var(--moon-spacing-medium);
 }
 
