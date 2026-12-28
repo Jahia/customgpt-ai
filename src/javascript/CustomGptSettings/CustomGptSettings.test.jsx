@@ -1,6 +1,6 @@
 import React from 'react';
 import {vi} from 'vitest';
-import {render, screen, fireEvent, waitFor} from '@testing-library/react';
+import {render, screen, fireEvent, waitFor, within} from '@testing-library/react';
 import CustomGptSettingsAdmin from './CustomGptSettings';
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
@@ -15,9 +15,15 @@ vi.mock('@jahia/moonstone', async () => {
         // Forward id/type/onClick/disabled so role/label queries, focus, and native form
         // submission work. The Save button is type="submit" and relies solely on the form's
         // onSubmit (no onClick) — clicking it submits the form once via jsdom.
-        Button: ({label, id, type, isDisabled, onClick}) =>
-            React.createElement('button', {id, type: type === 'submit' ? 'submit' : 'button', disabled: isDisabled, onClick}, label),
+        Button: ({label, id, form, type, isDisabled, onClick}) =>
+            React.createElement('button', {id, form, type: type === 'submit' ? 'submit' : 'button', disabled: isDisabled, onClick}, label),
+        Header: ({title, mainActions}) =>
+            React.createElement('header', null, React.createElement('h1', null, title), mainActions),
+        Input: ({size: _, ...props}) => React.createElement('input', props),
+        LayoutContent: ({header, hasPadding: _, children, ...props}) =>
+            React.createElement('div', props, header, children),
         Loader: () => React.createElement('div', {'data-testid': 'loader'}),
+        Paper: ({children}) => React.createElement('section', null, children),
         Typography: ({children}) => React.createElement('div', null, children)
     };
 });
@@ -100,6 +106,14 @@ describe('CustomGptSettingsAdmin', () => {
         expect(screen.getByLabelText(/^label\.token/)).toHaveValue('secret-token');
         // ProjectName is rendered as guidance next to the projectId field.
         expect(screen.getByText('My Project')).toBeInTheDocument();
+    });
+
+    test('shows the title and the Save button in the page header', () => {
+        mockUseQueryReturn = {data: settingsData(fullSettings), loading: false};
+        render(<CustomGptSettingsAdmin/>);
+        const header = screen.getByRole('banner');
+        expect(within(header).getByRole('heading', {level: 1, name: 'label.settingsTitle'})).toBeInTheDocument();
+        expect(within(header).getByRole('button', {name: 'label.save'})).toBeEnabled();
     });
 
     test('shows an inline aria error and sets aria-invalid when a required field is empty on save', async () => {

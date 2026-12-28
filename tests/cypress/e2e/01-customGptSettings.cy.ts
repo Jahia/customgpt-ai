@@ -203,7 +203,7 @@ describe('CustomGPT.ai Settings', () => {
         it('shows the admin panel title', () => {
             cy.login();
             cy.visit(adminPath);
-            cy.contains('CustomGPT.ai Settings').should('be.visible');
+            cy.contains('h1', 'CustomGPT.ai Settings').should('be.visible');
         });
 
         it('shows the main resource types input field', () => {
