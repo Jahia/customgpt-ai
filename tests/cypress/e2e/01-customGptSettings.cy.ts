@@ -254,24 +254,28 @@ describe('CustomGPT.ai Settings', () => {
         it('shows the batch size number input', () => {
             cy.login();
             cy.visit(adminPath);
+            cy.get('#cgpt-batch-size').scrollIntoView();
             cy.get('#cgpt-batch-size').should('be.visible');
         });
 
         it('shows the project ID input field', () => {
             cy.login();
             cy.visit(adminPath);
+            cy.get('#cgpt-project-id').scrollIntoView();
             cy.get('#cgpt-project-id').should('be.visible');
         });
 
         it('shows the API token password input', () => {
             cy.login();
             cy.visit(adminPath);
+            cy.get('#cgpt-token').scrollIntoView();
             cy.get('#cgpt-token').should('be.visible');
         });
 
         it('shows the API base URL input field', () => {
             cy.login();
             cy.visit(adminPath);
+            cy.get('#cgpt-api-base-url').scrollIntoView();
             cy.get('#cgpt-api-base-url').should('be.visible');
         });
 
