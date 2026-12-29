@@ -1,5 +1,6 @@
 import React from 'react';
 import {useTranslation} from 'react-i18next';
+import {Button, Input} from '@jahia/moonstone';
 import styles from './CustomGptSettings.module.scss';
 
 /**
@@ -52,8 +53,9 @@ export const SiteServerNames = ({rows, onChange}) => {
                     <label className={styles.cgpt_sr_only} htmlFor={`cgpt-site-key-${index}`}>
                         {t('label.siteServerNameSiteKey')}
                     </label>
-                    <input
+                    <Input
                         type="text"
+                        size="big"
                         id={`cgpt-site-key-${index}`}
                         className={styles.cgpt_siteServerNameKey}
                         value={row.siteKey}
@@ -64,8 +66,9 @@ export const SiteServerNames = ({rows, onChange}) => {
                     <label className={styles.cgpt_sr_only} htmlFor={`cgpt-site-server-name-${index}`}>
                         {t('label.siteServerNameValue')}
                     </label>
-                    <input
+                    <Input
                         type="text"
+                        size="big"
                         id={`cgpt-site-server-name-${index}`}
                         className={styles.cgpt_siteServerNameValue}
                         value={row.serverName}
@@ -73,26 +76,31 @@ export const SiteServerNames = ({rows, onChange}) => {
                         aria-describedby="cgpt-site-server-names-hint"
                         onChange={handleFieldChange(index, 'serverName')}
                     />
-                    <button
+                    <Button
                         type="button"
-                        className={styles.cgpt_siteServerNameRemove}
+                        size="big"
+                        variant="ghost"
+                        label={
+                            <>
+                                {t('label.siteServerNameRemove')}
+                                {/* The visible label is just "Remove"; screen readers get which site it removes. */}
+                                <span className={styles.cgpt_sr_only}>
+                                    {` ${row.siteKey || t('label.siteServerNameSiteKey')}`}
+                                </span>
+                            </>
+                        }
                         onClick={handleRemove(index)}
-                    >
-                        {t('label.siteServerNameRemove')}
-                        {/* The visible label is just "Remove"; screen readers get which site it removes. */}
-                        <span className={styles.cgpt_sr_only}>
-                            {` ${row.siteKey || t('label.siteServerNameSiteKey')}`}
-                        </span>
-                    </button>
+                    />
                 </div>
             ))}
-            <button
+            <Button
                 type="button"
+                size="big"
+                variant="outlined"
                 className={styles.cgpt_siteServerNameAdd}
+                label={t('label.siteServerNameAdd')}
                 onClick={handleAdd}
-            >
-                {t('label.siteServerNameAdd')}
-            </button>
+            />
         </div>
     );
 };
