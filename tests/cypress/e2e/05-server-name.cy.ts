@@ -94,43 +94,49 @@ describe('CustomGPT.ai indexation server name', function () {
     const reindexAndReadStoredUrl = (nodePath: string, expectedHost: string) => {
         const seen: {url: string} = {url: ''};
 
-        // The page id is re-read on EVERY attempt, not captured once up front. A re-index does not patch the
-        // existing CustomGPT page - the log shows "Removing page with the id ..." followed by a fresh one - so
-        // an id read before the swap is a 404 by the time the new URL exists, and the poll could never see it.
-        // The id changing is part of what is being waited for.
-        // The index request is re-issued on EVERY attempt rather than once up front. The module coalesces
-        // operations per node and holds the key until the in-flight indexation FUTURE completes - later than
-        // the page id appearing - so a request sent just after publishing is silently dropped ("Coalesced 1
-        // index operation(s); 0 operation(s) dispatched") and the page keeps the URL the previous run gave it.
-        // There is no external signal for that window, so the test stops trying to time it and simply asks
-        // again until one request gets through.
+        // The page id recorded before the first request. A re-index does not patch the existing CustomGPT page: it
+        // removes it and creates another one, so only a page with another id shows the effect of this test.
+        const before: {pageId?: string} = {};
+
+        const readPageId = () =>
+            cy
+                .apollo({query: getNodeStatus, variables: {path: `${nodePath}/customgptIndex`}})
+                .then(result => cy.wrap({pageId: result.data?.jcr?.nodeByPath?.property?.value as string | undefined}, {log: false}));
+
+        // The request is sent again after each read that is not conclusive. The module coalesces operations per node
+        // and holds the key until the in-flight indexation completes, so a request sent just after publishing is
+        // silently dropped, and there is no external signal for that window.
+        const requestIndex = () =>
+            cy.apollo({mutation: startNodeIndex, variables: {nodePaths: [nodePath]}}).then(() => cy.wrap(false, {log: false}));
+
+        readPageId().then(({pageId}) => {
+            before.pageId = pageId;
+        });
+
+        // Each attempt reads first and requests second. The other way round, the read races with the removal of the
+        // page it asks for, and every attempt can get a 404 while the module stores the right URL each time.
         cy.waitUntil(
-            () => {
-                cy.apollo({mutation: startNodeIndex, variables: {nodePaths: [nodePath]}});
-                return cy
-                    .apollo({query: getNodeStatus, variables: {path: `${nodePath}/customgptIndex`}})
-                    .then(result => {
-                        const pageId = result.data?.jcr?.nodeByPath?.property?.value as string | undefined;
-                        if (!pageId) {
-                            return false;
+            () =>
+                readPageId().then(({pageId}) => {
+                    if (!pageId || pageId === before.pageId) {
+                        return requestIndex();
+                    }
+
+                    return metadataFor(pageId).then(response => {
+                        // Captured here rather than re-read afterwards: this API intermittently returns a
+                        // correct envelope with a dropped payload, so a second request can yield no data.
+                        const url = String(response.body?.data?.url ?? '');
+                        if (response.status === 200 && url.includes(expectedHost)) {
+                            seen.url = url;
+                            return cy.wrap(true, {log: false});
                         }
 
-                        return metadataFor(pageId).then(response => {
-                            const url = String(response.body?.data?.url ?? '');
-                            // Captured here rather than re-read afterwards: this API intermittently returns a
-                            // correct envelope with a dropped payload, so a second request can yield no data.
-                            if (response.status === 200 && url.includes(expectedHost)) {
-                                seen.url = url;
-                                return true;
-                            }
-
-                            return false;
-                        });
+                        return requestIndex();
                     });
-            },
+                }),
             {
                 timeout: 180000,
-                // Each attempt issues an index request, so poll gently: most are coalesced no-ops until the
+                // Each attempt can issue an index request, so poll gently: most are coalesced no-ops until the
                 // pending key clears.
                 interval: 6000,
                 errorMsg: `CustomGPT never stored a URL containing ${expectedHost} for ${nodePath}`
